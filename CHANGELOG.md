@@ -2,6 +2,13 @@
 
 Todos los cambios notables en este proyecto serán documentados en este archivo siguiendo el formato de [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Fixed
+- **recuperar.php**: añadida auto-migración de la tabla `password_reset_tokens` y corrección de la columna `token` a `VARCHAR(255)` si estaba truncada a `VARCHAR(6)`. Envuelta la lógica de envío/reenvío en `try/catch` para evitar pantalla en blanco ante errores de BD. Lectura directa de `$_GET['action']` en el endpoint AJAX para evitar problemas con OPcache.
+
+---
+
 ## [2.1.32] - 2026-06-15
 
 ### Fixed

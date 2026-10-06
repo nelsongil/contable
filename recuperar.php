@@ -12,6 +12,28 @@ if (!empty($_SESSION['usuario_id'])) {
 
 $db = getDB();
 
+// Auto-migración: asegurar que la tabla de recuperación existe y tiene el tamaño correcto.
+// Esto evita que una instalación antigua quede bloqueada sin poder usar la recuperación.
+try {
+    $db->exec("CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id           INT AUTO_INCREMENT PRIMARY KEY,
+        usuario_id   INT NOT NULL,
+        token        VARCHAR(255) NOT NULL,
+        expira_en    DATETIME NOT NULL,
+        usado        TINYINT(1) DEFAULT 0,
+        creado_en    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE,
+        INDEX idx_expira (expira_en)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    $col = $db->query("SHOW COLUMNS FROM password_reset_tokens LIKE 'token'")->fetch();
+    if ($col && stripos($col['Type'], 'varchar(6)') !== false) {
+        $db->exec("ALTER TABLE password_reset_tokens MODIFY COLUMN token VARCHAR(255) NOT NULL");
+    }
+} catch (Exception $e) {
+    // Si no hay permisos suficientes, se informará más adelante como error de BD.
+}
+
 // Leer step: POST tiene prioridad sobre GET
 $step = isset($_POST['step']) ? $_POST['step'] : (isset($_GET['step']) ? $_GET['step'] : 'email');
 
@@ -20,7 +42,8 @@ $error = '';
 $msg = '';
 
 // ── AJAX: Reenviar código ────────────────────────────────────
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && get('action') === 'reenviar') {
+// Nota: se lee directamente de $_GET para evitar problemas de caché/OPcache con get().
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && (($_GET['action'] ?? '') === 'reenviar')) {
     header('Content-Type: application/json');
 
     if (empty($_SESSION['reset_email'])) {
@@ -28,31 +51,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && get('action') === 'reenviar') {
         exit;
     }
 
-    $email = $_SESSION['reset_email'];
-    $st = $db->prepare("SELECT id, nombre FROM usuarios WHERE email = ? AND estado = 'activo' LIMIT 1");
-    $st->execute([$email]);
-    $usuario = $st->fetch();
+    try {
+        $email = $_SESSION['reset_email'];
+        $st = $db->prepare("SELECT id, nombre FROM usuarios WHERE email = ? AND estado = 'activo' LIMIT 1");
+        $st->execute([$email]);
+        $usuario = $st->fetch();
 
-    if (!$usuario) {
-        echo json_encode(['ok' => false, 'error' => 'Usuario no encontrado.']);
-        exit;
-    }
+        if (!$usuario) {
+            echo json_encode(['ok' => false, 'error' => 'Usuario no encontrado.']);
+            exit;
+        }
 
-    // Generar nuevo código
-    $codigo = str_pad(random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $expira = date('Y-m-d H:i:s', strtotime('+10 minutes'));
-    $tokenHash = password_hash($codigo, PASSWORD_DEFAULT);
+        // Generar nuevo código
+        $codigo = str_pad(random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $expira = date('Y-m-d H:i:s', strtotime('+10 minutes'));
+        $tokenHash = password_hash($codigo, PASSWORD_DEFAULT);
 
-    // Invalidar tokens anteriores
-    $db->prepare("UPDATE password_reset_tokens SET usado = 1 WHERE usuario_id = ?")->execute([$usuario['id']]);
+        // Invalidar tokens anteriores y guardar el nuevo
+        $db->prepare("UPDATE password_reset_tokens SET usado = 1 WHERE usuario_id = ?")->execute([$usuario['id']]);
+        $st = $db->prepare("INSERT INTO password_reset_tokens (usuario_id, token, expira_en) VALUES (?, ?, ?)");
+        $st->execute([$usuario['id'], $tokenHash, $expira]);
 
-    // Guardar nuevo token
-    $st = $db->prepare("INSERT INTO password_reset_tokens (usuario_id, token, expira_en) VALUES (?, ?, ?)");
-    $st->execute([$usuario['id'], $tokenHash, $expira]);
-
-    // Reenviar email
-    $asunto = 'Nuevo código de recuperación - ' . getConfig('empresa_sociedad', EMPRESA_SOCIEDAD);
-    $cuerpo = "
+        // Reenviar email
+        $asunto = 'Nuevo código de recuperación - ' . getConfig('empresa_sociedad', EMPRESA_SOCIEDAD);
+        $cuerpo = "
 <html>
 <head><style>
 body{font-family:Arial,sans-serif;background:#f4f7f5;padding:20px}
@@ -81,14 +103,17 @@ body{font-family:Arial,sans-serif;background:#f4f7f5;padding:20px}
 </body>
 </html>";
 
-    $headers = [
-        'MIME-Version: 1.0',
-        'Content-type: text/html; charset=UTF-8',
-        'From: ' . getConfig('empresa_nombre', EMPRESA_NOMBRE) . ' <' . getConfig('empresa_email', EMPRESA_EMAIL) . '>',
-    ];
+        $headers = [
+            'MIME-Version: 1.0',
+            'Content-type: text/html; charset=UTF-8',
+            'From: ' . getConfig('empresa_nombre', EMPRESA_NOMBRE) . ' <' . getConfig('empresa_email', EMPRESA_EMAIL) . '>',
+        ];
 
-    $enviado = @mail($email, $asunto, $cuerpo, implode("\r\n", $headers));
-    echo json_encode(['ok' => $enviado]);
+        $enviado = @mail($email, $asunto, $cuerpo, implode("\r\n", $headers));
+        echo json_encode(['ok' => $enviado]);
+    } catch (Exception $e) {
+        echo json_encode(['ok' => false, 'error' => 'Error de base de datos al reenviar el código.']);
+    }
     exit;
 }
 
@@ -99,25 +124,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $step === 'email') {
     if (!$email || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $error = 'Introduce un email válido.';
     } else {
-        $st = $db->prepare("SELECT id, nombre FROM usuarios WHERE email = ? AND estado = 'activo' LIMIT 1");
-        $st->execute([$email]);
-        $usuario = $st->fetch();
+        try {
+            $st = $db->prepare("SELECT id, nombre FROM usuarios WHERE email = ? AND estado = 'activo' LIMIT 1");
+            $st->execute([$email]);
+            $usuario = $st->fetch();
 
-        if (!$usuario) {
-            $msg = 'Si el email existe, recibirás un código de recuperación.';
-        } else {
-            $codigo = str_pad(random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-            $expira = date('Y-m-d H:i:s', strtotime('+10 minutes'));
-            $tokenHash = password_hash($codigo, PASSWORD_DEFAULT);
+            if (!$usuario) {
+                $msg = 'Si el email existe, recibirás un código de recuperación.';
+            } else {
+                $codigo = str_pad(random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+                $expira = date('Y-m-d H:i:s', strtotime('+10 minutes'));
+                $tokenHash = password_hash($codigo, PASSWORD_DEFAULT);
 
-            // Invalidar tokens anteriores
-            $db->prepare("UPDATE password_reset_tokens SET usado = 1 WHERE usuario_id = ?")->execute([$usuario['id']]);
+                // Invalidar tokens anteriores y guardar el nuevo
+                $db->prepare("UPDATE password_reset_tokens SET usado = 1 WHERE usuario_id = ?")->execute([$usuario['id']]);
+                $st = $db->prepare("INSERT INTO password_reset_tokens (usuario_id, token, expira_en) VALUES (?, ?, ?)");
+                $st->execute([$usuario['id'], $tokenHash, $expira]);
 
-            $st = $db->prepare("INSERT INTO password_reset_tokens (usuario_id, token, expira_en) VALUES (?, ?, ?)");
-            $st->execute([$usuario['id'], $tokenHash, $expira]);
-
-            $asunto = 'Recuperación de contraseña - ' . getConfig('empresa_sociedad', EMPRESA_SOCIEDAD);
-            $cuerpo = "
+                $asunto = 'Recuperación de contraseña - ' . getConfig('empresa_sociedad', EMPRESA_SOCIEDAD);
+                $cuerpo = "
 <html>
 <head><style>
 body{font-family:'Inter',Arial,sans-serif;background:#f4f7f5;padding:20px}
@@ -146,22 +171,27 @@ body{font-family:'Inter',Arial,sans-serif;background:#f4f7f5;padding:20px}
 </body>
 </html>";
 
-            $headers = [
-                'MIME-Version: 1.0',
-                'Content-type: text/html; charset=UTF-8',
-                'From: ' . getConfig('empresa_nombre', EMPRESA_NOMBRE) . ' <' . getConfig('empresa_email', EMPRESA_EMAIL) . '>',
-            ];
+                $headers = [
+                    'MIME-Version: 1.0',
+                    'Content-type: text/html; charset=UTF-8',
+                    'From: ' . getConfig('empresa_nombre', EMPRESA_NOMBRE) . ' <' . getConfig('empresa_email', EMPRESA_EMAIL) . '>',
+                ];
 
-            $enviado = @mail($email, $asunto, $cuerpo, implode("\r\n", $headers));
+                $enviado = @mail($email, $asunto, $cuerpo, implode("\r\n", $headers));
 
-            if ($enviado) {
-                $_SESSION['reset_email'] = $email;
-                $_SESSION['reset_nombre'] = $usuario['nombre'];
-                $_SESSION['reset_usuario_id'] = $usuario['id'];
-                redirect('/recuperar.php?step=codigo');
-            } else {
-                $error = 'Error al enviar el email. Verifica la configuración SMTP.';
+                if ($enviado) {
+                    $_SESSION['reset_email'] = $email;
+                    $_SESSION['reset_nombre'] = $usuario['nombre'];
+                    $_SESSION['reset_usuario_id'] = $usuario['id'];
+                    redirect('/recuperar.php?step=codigo');
+                } else {
+                    $error = 'Error al enviar el email. Verifica la configuración SMTP.';
+                }
             }
+        } catch (Exception $e) {
+            $error = 'Error de base de datos al procesar la recuperación.';
+            // En desarrollo se puede descomentar la siguiente línea para depurar:
+            // $error .= ' ' . $e->getMessage();
         }
     }
 }
