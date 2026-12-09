@@ -95,6 +95,8 @@ printf "1.7.0" > VERSION
 - **MINOR** (1.X.0): nueva funcionalidad backward-compatible
 - **PATCH** (1.5.X): se gestiona automáticamente por CI en cada push
 
+**Notas de la release:** el workflow las extrae de `CHANGELOG.md`, primero de la sección `## [<versión>]` y, si no existe, de `## [Unreleased]`. Escribe las novedades en `## [Unreleased]` antes del push. Si no hay notas, la release mostrará solo "Versión x.y.z" y la app no tendrá novedades que enseñar.
+
 Todos los componentes leen de este archivo: `config/database.php`, `install.php`, `ajustes/update_process.php`, `tools/build_zip.php`.
 
 ## Crítico: Codificación de Archivos
