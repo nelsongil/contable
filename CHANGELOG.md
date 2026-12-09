@@ -4,6 +4,10 @@ Todos los cambios notables en este proyecto serán documentados en este archivo 
 
 ## [Unreleased]
 
+---
+
+## [2.1.36] - 2026-12-09
+
 ### Added
 - **Escaneo de facturas de compra con IA**: desde `compras/nueva.php` se puede hacer una foto con el móvil o subir un PDF/imagen. El documento se envía a Ollama Cloud, se extraen proveedor, NIF, número, fecha, base, IVA, IRPF, total y líneas, y el formulario se rellena para revisión antes de guardar. El documento no se almacena en el servidor.
 - **Líneas de facturas recibidas**: nueva tabla `facturas_recibidas_lineas` y editor de líneas en el formulario de compras (crear y editar).
