@@ -91,11 +91,31 @@ CREATE TABLE IF NOT EXISTS facturas_recibidas (
     total            DECIMAL(12,2) DEFAULT 0.00,
     descripcion      VARCHAR(300),
     notas            TEXT,
+    origen           VARCHAR(20)   NOT NULL DEFAULT 'manual',
+    confianza        DECIMAL(4,3)  NULL,
+    modelo_ia        VARCHAR(100)  NULL,
     trimestre        TINYINT(1),
     trimestre_manual TINYINT(1) DEFAULT NULL,
+    anio_fiscal      INT NULL,
     creado_en        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_fr_prov_num (proveedor_nif, numero),
+    INDEX idx_fr_anio_fiscal (anio_fiscal),
     FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ─── Líneas de facturas recibidas (compras) ─────────────────
+CREATE TABLE IF NOT EXISTS facturas_recibidas_lineas (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    factura_id  INT NOT NULL,
+    orden       INT DEFAULT 0,
+    cantidad    DECIMAL(10,3) DEFAULT 1.000,
+    descripcion VARCHAR(300) NOT NULL,
+    precio      DECIMAL(12,4) DEFAULT 0.0000,
+    total       DECIMAL(12,2) DEFAULT 0.00,
+    INDEX idx_fr_lineas_factura (factura_id),
+    CONSTRAINT fk_fr_lineas_factura FOREIGN KEY (factura_id)
+        REFERENCES facturas_recibidas(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─── Secuencia de numeración ────────────────────────────────
 CREATE TABLE IF NOT EXISTS numeracion (
@@ -144,5 +164,19 @@ CREATE TABLE IF NOT EXISTS migration_log (
     estado        ENUM('ok','error') NOT NULL DEFAULT 'ok',
     error_detalle TEXT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ─── Uso de la IA (escaneo de facturas) ─────────────────────
+CREATE TABLE IF NOT EXISTS ia_uso (
+    id                BIGINT AUTO_INCREMENT PRIMARY KEY,
+    usuario_id        INT NULL,
+    modelo            VARCHAR(100) NOT NULL,
+    latencia_ms       INT NULL,
+    prompt_tokens     INT NULL,
+    completion_tokens INT NULL,
+    estado            VARCHAR(40) NOT NULL,
+    creado_en         TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_ia_uso_creado (creado_en),
+    INDEX idx_ia_uso_usuario (usuario_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

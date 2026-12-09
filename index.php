@@ -17,7 +17,7 @@ $ve = $db->prepare("SELECT COALESCE(SUM(base_imponible),0) base, COALESCE(SUM(cu
 $ve->execute([$anio]); $ventas = $ve->fetch();
 
 $co = $db->prepare("SELECT COALESCE(SUM(base_imponible),0) base, COALESCE(SUM(cuota_iva),0) iva, COUNT(*) cnt
-                    FROM facturas_recibidas WHERE YEAR(fecha)=?");
+                    FROM facturas_recibidas WHERE COALESCE(anio_fiscal, YEAR(fecha))=?");
 $co->execute([$anio]); $compras = $co->fetch();
 
 // Pendiente de cobro
@@ -31,7 +31,7 @@ $mensualCompras = array_fill(1, 12, 0);
 $mv = $db->prepare("SELECT MONTH(fecha) m, SUM(base_imponible) base FROM facturas_emitidas WHERE YEAR(fecha)=? AND estado!='cancelada' GROUP BY MONTH(fecha)");
 $mv->execute([$anio]);
 while ($r = $mv->fetch()) $mensualVentas[(int)$r['m']] = (float)$r['base'];
-$mc = $db->prepare("SELECT MONTH(fecha) m, SUM(base_imponible) base FROM facturas_recibidas WHERE YEAR(fecha)=? GROUP BY MONTH(fecha)");
+$mc = $db->prepare("SELECT CASE WHEN trimestre_manual IS NULL THEN MONTH(fecha) ELSE (trimestre_manual - 1) * 3 + 1 END AS m, SUM(base_imponible) base FROM facturas_recibidas WHERE COALESCE(anio_fiscal, YEAR(fecha))=? GROUP BY m");
 $mc->execute([$anio]);
 while ($r = $mc->fetch()) $mensualCompras[(int)$r['m']] = (float)$r['base'];
 

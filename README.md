@@ -41,6 +41,7 @@ contable/
 ├── includes/
 │   ├── auth.php           ← Verificación de sesión + logout
 │   ├── functions.php      ← Funciones comunes (money, flash, getDB, CRUD helpers...)
+│   ├── ia.php             ← Cliente Ollama, prompt, validación y cifrado de la API key
 │   ├── header.php         ← Cabecera HTML + sidebar (incluye auth.php + functions.php)
 │   └── footer.php         ← Cierre HTML + Bootstrap JS + Tom Select
 ├── facturas/
@@ -49,8 +50,9 @@ contable/
 │   └── ver.php            ← Ver factura + generar PDF (modo ?pdf=1)
 ├── compras/
 │   ├── index.php          ← Lista de facturas recibidas
-│   ├── nueva.php          ← Registrar/editar compra
-│   └── importar_pdf.php   ← Endpoint AJAX: extrae datos de facturas PDF (smalot/pdfparser)
+│   ├── nueva.php          ← Registrar/editar compra + escaneo IA + líneas
+│   ├── analizar_ia.php    ← Endpoint AJAX: analiza foto/PDF con IA
+│   └── importar_pdf.php   ← Endpoint AJAX legacy: extrae texto de PDF (smalot/pdfparser)
 ├── clientes/
 │   ├── index.php          ← Lista de clientes
 │   ├── nuevo.php          ← Crear cliente
@@ -69,12 +71,16 @@ contable/
 │   ├── resumen.php        ← Resumen fiscal (303/130)
 │   ├── modelo347.php      ← Modelo 347 (operaciones ≥ 3.005,06 €/año)
 │   └── exportar.php       ← Exportar a CSV/Excel
+├── vendor/
+│   ├── pdfparser/         ← smalot/pdfparser (PDFs con texto)
+│   └── pdfjs/             ← PDF.js local (render de PDF a imagen en el navegador)
 └── ajustes/
     ├── empresa.php        ← Datos empresa + numeración facturas
     ├── plantilla.php      ← Colores y logo de la factura PDF
     ├── tema.php           ← Colores de la interfaz
     ├── empleados.php      ← Activar/desactivar módulo empleados
     ├── backup.php         ← Copias de seguridad (manual + automático)
+    ├── ia.php             ← Ajustes de escaneo con IA (modelo, API key cifrada)
     └── updater.php        ← Actualización automática desde GitHub
 ```
 
@@ -85,8 +91,10 @@ contable/
 - ✅ Gestión de clientes con búsqueda y autocompletado (Tom Select)
 - ✅ Gestión de proveedores
 - ✅ Facturas emitidas con líneas detalladas, IVA y retención IRPF
-- ✅ Facturas recibidas (compras) con desglose de IVA editable
-- ✅ Importación de facturas desde PDF (extracción automática de datos con smalot/pdfparser)
+- ✅ Facturas recibidas (compras) con desglose de IVA editable y líneas detalladas
+- ✅ **Escaneo de facturas de compra con IA**: foto desde el móvil o PDF/imagen, extracción automática de proveedor, NIF, número, fecha, base, IVA, IRPF, total y líneas, con revisión antes de guardar
+- ✅ Aviso de trimestre al escanear: mantener el natural, asignar al trimestre activo o elegir otro; soporta cambio de año fiscal (p. ej. T4 2026 → T1 2027)
+- ✅ Importación legacy de PDFs con texto (smalot/pdfparser)
 - ✅ Generación de PDF de facturas (vía impresión del navegador, `?pdf=1`)
 - ✅ Libro de ventas y compras por trimestre
 - ✅ Resumen fiscal trimestral (Modelos 303 y 130)

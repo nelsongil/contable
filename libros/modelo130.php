@@ -38,7 +38,7 @@ for ($t = 1; $t <= 4; $t++) {
     $stG = $db->prepare(
         "SELECT COALESCE(SUM(base_imponible), 0) gas
          FROM facturas_recibidas
-         WHERE YEAR(fecha) = ? AND trimestre = ?"
+         WHERE COALESCE(anio_fiscal, YEAR(fecha)) = ? AND COALESCE(trimestre_manual, trimestre) = ?"
     );
     $stG->execute([$anio, $t]);
     $g = $stG->fetch();

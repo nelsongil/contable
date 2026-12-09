@@ -56,16 +56,20 @@ require_once includes/footer.php (cierra </body></html>)
 | `proveedores` | Proveedores (misma estructura que clientes) |
 | `facturas_emitidas` | Facturas de venta. Incluye base, IVA, IRPF, estado, trimestre |
 | `facturas_emitidas_lineas` | Líneas de cada factura emitida (N:1 con facturas_emitidas) |
-| `facturas_recibidas` | Facturas de compra/gasto. Sin líneas detalladas |
+| `facturas_recibidas` | Facturas de compra/gasto. Incluye base, IVA, IRPF, trimestre, año fiscal y origen |
+| `facturas_recibidas_lineas` | Líneas detalladas de cada factura recibida (N:1 con facturas_recibidas) |
 | `numeracion` | Secuencia de numeración de facturas por año |
-| `configuracion` | Pares clave-valor para ajustes en runtime (tema, empresa, factura…) |
+| `configuracion` | Pares clave-valor para ajustes en runtime (tema, empresa, factura, IA…) |
 | `usuarios` | Usuarios de acceso (username, password BCrypt, ultimo_acceso) |
 | `empleados` | Empleados (módulo opcional). nombre, NIF, puesto, salario, IRPF% |
 | `retenciones_empleados` | Retenciones IRPF mensuales. UNIQUE (empleado_id, anio, mes) |
+| `ia_uso` | Registro de uso del escaneo con IA (latencia, tokens, estado, usuario) |
 
 ### Convenciones de BD
 - Todos los campos monetarios son `DECIMAL(12,2)`
 - El campo `trimestre` se calcula al guardar con la función PHP `trimestre(fecha)`
+- En `facturas_recibidas`, `trimestre_manual` indica el trimestre asignado (NULL = natural) y `anio_fiscal` el año efectivo (NULL = año de la fecha). **Los informes de compras deben usar `COALESCE(anio_fiscal, YEAR(fecha))` y `COALESCE(trimestre_manual, trimestre)`**, no el año/trimestre natural directamente.
+- `facturas_recibidas.origen` puede ser `manual`, `pdf` o `ia`; `confianza` y `modelo_ia` guardan metadatos del escaneo.
 - `facturas_emitidas.estado`: ENUM `borrador | emitida | pagada | cancelada`
 - Las facturas emitidas copian `cliente_nombre` y `cliente_nif` en el momento de creación (desnormalización intencional para histórico)
 - Los registros de clientes/proveedores nunca se borran físicamente — se desactivan (`activo=0`)
@@ -91,8 +95,10 @@ Ver `config/install.sql` para el DDL completo.
 | `getFacturasEmitidas(anio, trim)` | Lista facturas con JOIN a clientes |
 | `getFacturaEmitida(id)` | Una factura con JOIN a clientes |
 | `getLineasFactura(facturaId)` | Líneas de una factura emitida |
-| `getFacturasRecibidas(anio, trim)` | Lista compras con JOIN a proveedores |
-| `resumenTrimestral(anio, trim)` | Devuelve array con ventas_base, compras_base, iva_resultado, rendimiento, etc. |
+| `getFacturasRecibidas(anio, trim)` | Lista compras con JOIN a proveedores. Filtra por año fiscal y trimestre efectivos |
+| `getLineasFacturaRecibida(facturaId)` | Líneas de una factura recibida |
+| `guardarLineasFacturaRecibida(facturaId, lineas)` | Reemplaza las líneas de una factura recibida |
+| `resumenTrimestral(anio, trim)` | Devuelve array con ventas_base, compras_base, iva_resultado, rendimiento, etc. Usa año fiscal y trimestre efectivos en compras |
 | `getEmpleados(soloActivos)` | Lista empleados activos (o todos) |
 | `getEmpleado(id)` | Un empleado por ID |
 | `resumenModelo111(anio, trim)` | Perceptores, base y retenciones IRPF del trimestre |
@@ -248,6 +254,36 @@ Cuando el módulo está inactivo, el sidebar oculta la sección entera (`getConf
 - Responde JSON con campo `confianza` (alta/media/baja) por cada dato
 
 El formulario `compras/nueva.php` tiene un panel drag & drop que llama al endpoint y auto-rellena los campos.
+El panel actual usa el escaneo con IA (ver siguiente sección); este endpoint se mantiene por compatibilidad.
+
+---
+
+## Escaneo de facturas de compra con IA (v2.1.x)
+
+Flujo móvil para dar de alta facturas de compra desde una foto o un PDF.
+
+- **UI:** panel "Escanear o importar factura" en `compras/nueva.php` (solo facturas nuevas).
+  Cámara (`accept="image/*" capture="environment"`), subida de imagen/PDF, compresión en canvas
+  (máx. 2000 px, JPEG 0.82), vista previa y fases reales de subida/análisis.
+- **PDF:** primera página renderizada en el navegador con `vendor/pdfjs/` (local, sin CDN).
+- **Endpoint:** `compras/analizar_ia.php` (POST multipart `documento` + `csrf_token`).
+  Requiere sesión (admin o colaborador), CSRF, límite de 30 análisis/hora por usuario y máx. 10 MB.
+  No guarda el documento: lee el temporal de PHP y lo descarta.
+- **IA:** `includes/ia.php` llama a Ollama Cloud (`https://ollama.com/api/chat`) con el modelo
+  configurado. Prompt específico para facturas de compra: proveedor emisor, NIF, número, fecha,
+  base, IVA, IRPF, total y líneas. Normaliza importes/fechas, valida cuadres y calcula confianza.
+- **Revisión:** el resultado rellena el formulario normal (no guarda directamente). El usuario
+  revisa, corrige y guarda con el flujo de compras (trimestres, categorías, deducibilidad, auditoría).
+  Si el proveedor no existe, se abre el modal de proveedor pre-rellenado.
+- **Líneas:** se guardan en `facturas_recibidas_lineas`.
+- **Duplicados:** busca por proveedor + número y, como respaldo, por número + fecha + total.
+- **Ajustes:** `ajustes/ia.php` (solo admin): URL, modelo con visión, API key cifrada
+  AES-256-GCM (derivada de `SECRET_KEY`), prueba de conexión y recarga de modelos.
+- **Trimestre:** al escanear, si la factura no es del trimestre activo (hoy), se pregunta si
+  mantenerla en su trimestre natural, asignarla al trimestre activo o elegir otro. Si el natural
+  está cerrado o no disponible, no se permite; se asigna al activo o a otro trimestre abierto.
+  La asignación cruzada de año usa `anio_fiscal`.
+- **Seguridad:** la API key nunca llega al navegador; los logs no guardan imagen ni respuesta cruda.
 
 ---
 

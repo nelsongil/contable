@@ -17,7 +17,7 @@ for ($t = 1; $t <= 4; $t++) {
                 COALESCE(SUM(cuota_irpf), 0)     AS retencion,
                 COUNT(*)                          AS num_facturas
          FROM facturas_recibidas
-         WHERE YEAR(fecha) = ? AND trimestre = ? AND categoria = 'arrendamiento' AND cuota_irpf > 0"
+         WHERE COALESCE(anio_fiscal, YEAR(fecha)) = ? AND COALESCE(trimestre_manual, trimestre) = ? AND categoria = 'arrendamiento' AND cuota_irpf > 0"
     );
     $st->execute([$anio, $t]);
     $datos[$t] = $st->fetch();
@@ -126,10 +126,12 @@ $trimActual = (int)ceil(date('n') / 3);
 <!-- Detalle facturas del trimestre actual -->
 <?php
 $stDet = $db->prepare(
-    "SELECT fr.numero, fr.fecha, fr.proveedor_nombre, fr.base_imponible,
+    "SELECT fr.numero, fr.fecha,
+            COALESCE(fr.trimestre_manual, fr.trimestre) AS trimestre_efectivo,
+            fr.proveedor_nombre, fr.base_imponible,
             fr.porcentaje_irpf, fr.cuota_irpf, fr.descripcion
      FROM facturas_recibidas fr
-     WHERE YEAR(fr.fecha) = ? AND categoria = 'arrendamiento' AND cuota_irpf > 0
+     WHERE COALESCE(fr.anio_fiscal, YEAR(fr.fecha)) = ? AND categoria = 'arrendamiento' AND cuota_irpf > 0
      ORDER BY fr.fecha DESC"
 );
 $stDet->execute([$anio]);
@@ -157,7 +159,7 @@ if ($facturas):
         <tr>
           <td class="fw-semibold"><?= e($f['numero']) ?></td>
           <td><?= date('d/m/Y', strtotime($f['fecha'])) ?></td>
-          <td><span class="badge-trim">T<?= trimestre($f['fecha']) ?></span></td>
+          <td><span class="badge-trim">T<?= (int)$f['trimestre_efectivo'] ?></span></td>
           <td><?= e($f['proveedor_nombre']) ?></td>
           <td class="text-muted small"><?= e($f['descripcion']) ?></td>
           <td class="text-end"><?= money($f['base_imponible']) ?></td>

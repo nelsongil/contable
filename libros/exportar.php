@@ -33,11 +33,11 @@ if (get('download') === '1') {
 
     if ($anio && !$fecha_desde) {
         $whereEmit[]  = "YEAR(fe.fecha) = ?";  $paramsE[] = $anio;
-        $whereRecib[] = "YEAR(fr.fecha) = ?";  $paramsR[] = $anio;
+        $whereRecib[] = "COALESCE(fr.anio_fiscal, YEAR(fr.fecha)) = ?";  $paramsR[] = $anio;
     }
     if ($trim) {
         $whereEmit[]  = "fe.trimestre = ?";    $paramsE[] = $trim;
-        $whereRecib[] = "fr.trimestre = ?";    $paramsR[] = $trim;
+        $whereRecib[] = "COALESCE(fr.trimestre_manual, fr.trimestre) = ?";    $paramsR[] = $trim;
     }
     if ($fecha_desde) {
         $whereEmit[]  = "fe.fecha >= ?";       $paramsE[] = $fecha_desde;
@@ -102,7 +102,9 @@ if (get('download') === '1') {
     // ── Facturas recibidas ──
     if ($tipo === 'recibidas' || $tipo === 'ambas') {
         $stR = $db->prepare(
-            "SELECT fr.numero, fr.fecha, fr.trimestre,
+            "SELECT fr.numero, fr.fecha,
+                    COALESCE(fr.trimestre_manual, fr.trimestre) AS trimestre_efectivo,
+                    COALESCE(fr.anio_fiscal, YEAR(fr.fecha))    AS anio_fiscal,
                     fr.proveedor_nombre, fr.proveedor_nif,
                     fr.categoria, fr.base_imponible,
                     fr.porcentaje_iva, fr.cuota_iva,
@@ -121,7 +123,7 @@ if (get('download') === '1') {
             echo implode(',', [
                 '"' . str_replace('"', '""', $f['numero']) . '"',
                 date('d/m/Y', strtotime($f['fecha'])),
-                'T' . $f['trimestre'],
+                'T' . $f['trimestre_efectivo'],
                 '"' . str_replace('"', '""', $f['proveedor_nombre']) . '"',
                 $f['proveedor_nif'],
                 $f['categoria'],

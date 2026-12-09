@@ -357,10 +357,12 @@ function getFacturasRecibidas(int $anio = 0, int $trim = 0, string $categoria = 
     $db     = getDB();
     $where  = ["1=1"];
     $params = [];
-    if ($anio)      { $where[] = "YEAR(fr.fecha)=?";  $params[] = $anio; }
+    if ($anio)      { $where[] = "COALESCE(fr.anio_fiscal, YEAR(fr.fecha))=?";  $params[] = $anio; }
     if ($trim)      { $where[] = "COALESCE(fr.trimestre_manual, fr.trimestre)=?"; $params[] = $trim; }
     if ($categoria) { $where[] = "fr.categoria=?";    $params[] = $categoria; }
-    $sql = "SELECT fr.*, p.nombre AS proveedor_nombre_actual
+    $sql = "SELECT fr.*, p.nombre AS proveedor_nombre_actual,
+                   COALESCE(fr.trimestre_manual, fr.trimestre) AS trimestre_efectivo,
+                   COALESCE(fr.anio_fiscal, YEAR(fr.fecha))    AS anio_fiscal_efectivo
             FROM facturas_recibidas fr
             LEFT JOIN proveedores p ON p.id = fr.proveedor_id
             WHERE " . implode(' AND ', $where) . "
@@ -368,6 +370,62 @@ function getFacturasRecibidas(int $anio = 0, int $trim = 0, string $categoria = 
     $st = $db->prepare($sql);
     $st->execute($params);
     return $st->fetchAll();
+}
+
+/**
+ * Obtiene las líneas de una factura recibida.
+ */
+function getLineasFacturaRecibida(int $facturaId): array {
+    try {
+        $st = getDB()->prepare(
+            "SELECT id, orden, cantidad, descripcion, precio, total
+             FROM facturas_recibidas_lineas
+             WHERE factura_id = ?
+             ORDER BY orden, id"
+        );
+        $st->execute([$facturaId]);
+        return $st->fetchAll();
+    } catch (PDOException) {
+        // La migración aún no se ha aplicado en esta instalación.
+        return [];
+    }
+}
+
+/**
+ * Reemplaza las líneas de una factura recibida.
+ * Ignora filas completamente vacías.
+ */
+function guardarLineasFacturaRecibida(int $facturaId, array $lineas): void {
+    $db = getDB();
+    $db->prepare("DELETE FROM facturas_recibidas_lineas WHERE factura_id = ?")
+       ->execute([$facturaId]);
+
+    $orden = 0;
+    foreach ($lineas as $linea) {
+        $descripcion = trim((string)($linea['descripcion'] ?? ''));
+        $cantidad    = (float)($linea['cantidad'] ?? 1);
+        $precio      = (float)($linea['precio'] ?? 0);
+        $total       = isset($linea['total'])
+            ? (float)$linea['total']
+            : round($cantidad * $precio, 2);
+
+        if ($descripcion === '' && $precio == 0.0 && $total == 0.0) {
+            continue;
+        }
+
+        $db->prepare(
+            "INSERT INTO facturas_recibidas_lineas
+             (factura_id, orden, cantidad, descripcion, precio, total)
+             VALUES (?, ?, ?, ?, ?, ?)"
+        )->execute([
+            $facturaId,
+            $orden++,
+            $cantidad,
+            mb_substr($descripcion !== '' ? $descripcion : 'Sin concepto', 0, 300),
+            $precio,
+            $total,
+        ]);
+    }
 }
 
 // ─── Resumen fiscal ──────────────────────────────────────────
@@ -408,7 +466,7 @@ function resumenTrimestral(int $anio, int $trim): array {
             COALESCE(SUM(CASE WHEN porcentaje_iva=4  THEN base_imponible                ELSE 0 END),0) base_4,
             COALESCE(SUM(CASE WHEN porcentaje_iva=4  THEN cuota_iva*pct_iva_deducible/100 ELSE 0 END),0) iva_4
          FROM facturas_recibidas
-         WHERE YEAR(fecha)=? AND COALESCE(trimestre_manual, trimestre)=?"
+         WHERE COALESCE(anio_fiscal, YEAR(fecha))=? AND COALESCE(trimestre_manual, trimestre)=?"
     );
     $co->execute([$anio, $trim]);
     $compras = $co->fetch();

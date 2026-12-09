@@ -43,8 +43,19 @@ Detalle de artículos o servicios en facturas emitidas.
 Gastos y compras registrados.
 - `numero`: Número de factura del proveedor.
 - `proveedor_id`: Relación con la tabla proveedores.
-- `base_imponible`, `cuota_iva`, `total`: Desglose de importes.
+- `proveedor_nombre`, `proveedor_nif`: Copia de datos en el momento de creación.
+- `base_imponible`, `cuota_iva`, `cuota_irpf`, `total`: Desglose de importes.
 - `descripcion`: Resumen del gasto.
+- `trimestre`: Trimestre natural calculado desde la fecha.
+- `trimestre_manual`: Trimestre asignado manualmente (NULL = natural).
+- `anio_fiscal`: Año fiscal efectivo (NULL = año de la fecha). Permite mover una factura a un trimestre de otro año.
+- `origen`: `manual`, `pdf` o `ia`.
+- `confianza`, `modelo_ia`: Metadatos de la extracción con IA.
+
+### `facturas_recibidas_lineas`
+Detalle de artículos o servicios en facturas recibidas.
+- `factura_id`: Relación N:1 con `facturas_recibidas` (CASCADE DELETE).
+- `orden`, `cantidad`, `descripcion`, `precio`, `total`: Datos de cada línea.
 
 ### `numeracion`
 Control de secuencia anual para facturas emitidas.
@@ -76,6 +87,14 @@ Registro mensual de retenciones IRPF por empleado.
 - `retencion_irpf`: `DECIMAL(12,2)`.
 - UNIQUE KEY `(empleado_id, anio, mes)` — un registro por empleado y mes.
 
+### `ia_uso` (escaneo con IA)
+Registro técnico de cada análisis de factura. No guarda imágenes ni datos del documento.
+- `usuario_id`: Usuario que realizó el análisis.
+- `modelo`: Modelo de Ollama usado.
+- `latencia_ms`, `prompt_tokens`, `completion_tokens`: Métricas de uso.
+- `estado`: `ok`, `error`, `duplicado`, etc.
+- `creado_en`: Fecha del análisis. Se usa para el límite de 30 análisis/hora.
+
 ## Relaciones
 
 ```mermaid
@@ -84,6 +103,7 @@ erDiagram
     clientes ||--o{ facturas_emitidas : "recibe"
     facturas_emitidas ||--o{ facturas_emitidas_lineas : "contiene"
     proveedores ||--o{ facturas_recibidas : "emite"
+    facturas_recibidas ||--o{ facturas_recibidas_lineas : "contiene"
     empleados ||--o{ retenciones_empleados : "tiene"
 ```
 
@@ -93,6 +113,7 @@ erDiagram
 - **Importes**: `DECIMAL(12,2)` para dinero, `DECIMAL(10,3)` para cantidades.
 - **Fechas**: `DATE` para fechas contables, `TIMESTAMP` para creación/auditoría.
 - **Booleanos**: `TINYINT(1)` (0 o 1).
+- **Periodo fiscal en compras**: usar `COALESCE(anio_fiscal, YEAR(fecha))` y `COALESCE(trimestre_manual, trimestre)` en consultas e informes.
 
 ## Migraciones
 Los cambios en el esquema deben documentarse aquí y aplicarse mediante scripts idempotentes en `config/migrations/`.

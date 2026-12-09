@@ -521,8 +521,11 @@ if ($update && $update['version'] !== $dismissed):
     <span class="position-absolute translate-middle p-1 bg-danger border border-light rounded-circle" style="top: 15px; left: 25px;" title="<?= $cntBorradores ?> borradores pendientes" data-bs-toggle="tooltip"></span>
     <?php endif; ?>
   </a>
-  <a href="/compras/nueva.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/compras/nueva') ? 'active' : '' ?>">
+  <a href="/compras/nueva.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/compras/nueva') && !str_contains($_SERVER['REQUEST_URI'],'escanear=1') ? 'active' : '' ?>">
     <i class="bi bi-plus-circle"></i> Nueva compra
+  </a>
+  <a href="/compras/nueva.php?escanear=1" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/compras/nueva') && str_contains($_SERVER['REQUEST_URI'],'escanear=1') ? 'active' : '' ?>">
+    <i class="bi bi-camera"></i> Escanear factura
   </a>
   <a href="/compras/" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/compras') && !str_contains($_SERVER['REQUEST_URI'],'/compras/nueva') ? 'active' : '' ?>">
     <i class="bi bi-bag"></i> Facturas recibidas
@@ -608,6 +611,9 @@ if ($update && $update['version'] !== $dismissed):
     </a>
   </div>
 
+  <a href="/ajustes/ia.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/ajustes/ia') ? 'active' : '' ?>">
+    <i class="bi bi-camera"></i> Escaneo con IA
+  </a>
   <a href="/ajustes/tema.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/ajustes/tema') ? 'active' : '' ?>">
     <i class="bi bi-brush"></i> Tema interfaz
   </a>

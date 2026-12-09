@@ -22,6 +22,7 @@ if ($isEdit) {
     $st = getDB()->prepare("SELECT * FROM facturas_recibidas WHERE id=?");
     $st->execute([$id]); $fr = $st->fetch();
 }
+$lineas = $isEdit ? getLineasFacturaRecibida($id) : [];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = post('action');
@@ -99,19 +100,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $trim            = $trimManual ?? $trimNatural;
     $pct_iva_ded     = min(100, max(0, (float)str_replace(',', '.', post('pct_iva_deducible',  '100'))));
     $pct_irpf_ded    = min(100, max(0, (float)str_replace(',', '.', post('pct_irpf_deducible', '100'))));
+    $origen          = in_array(post('origen'), ['manual', 'pdf', 'ia'], true) ? post('origen') : 'manual';
+    $confianzaRaw    = str_replace(',', '.', post('confianza'));
+    $confianza       = $confianzaRaw === '' ? null : min(1, max(0, (float)$confianzaRaw));
+    $modelo_ia       = mb_substr(post('modelo_ia'), 0, 100);
 
-    // Calcular año fiscal: si el trimestre manual difiere del natural,
-    // ajustar el año (ej: fecha Ene 2026 (T1) -> mover a T4/2025)
-    $anioFiscal = (int)date('Y', strtotime($fecha));
-    if ($trimManual !== null && $trimManual !== $trimNatural) {
-        if ($trimManual < $trimNatural) {
-            // Mover al trimestre anterior -> año anterior
-            $anioFiscal--;
-        } elseif ($trimManual > $trimNatural) {
-            // Mover al trimestre siguiente -> año siguiente
-            $anioFiscal++;
+    // Líneas de la factura (detalle opcional)
+    $lineas_post  = [];
+    $cantidades   = $_POST['linea_cantidad'] ?? [];
+    $descripciones = $_POST['linea_descripcion'] ?? [];
+    $precios      = $_POST['linea_precio'] ?? [];
+    if (is_array($cantidades) && is_array($descripciones) && is_array($precios)) {
+        $totalFilas = max(count($cantidades), count($descripciones), count($precios));
+        for ($i = 0; $i < $totalFilas; $i++) {
+            $descLinea = trim((string)($descripciones[$i] ?? ''));
+            $cantLinea = (float)str_replace(',', '.', (string)($cantidades[$i] ?? '1'));
+            $precioLinea = (float)str_replace(',', '.', (string)($precios[$i] ?? '0'));
+            $totalLinea = round($cantLinea * $precioLinea, 2);
+            if ($descLinea === '' && $precioLinea == 0.0 && $totalLinea == 0.0) {
+                continue;
+            }
+            $lineas_post[] = [
+                'descripcion' => mb_substr($descLinea, 0, 300),
+                'cantidad'    => $cantLinea,
+                'precio'      => $precioLinea,
+                'total'       => $totalLinea,
+            ];
         }
     }
+
+    // Año fiscal efectivo. El formulario lo envía según el trimestre elegido;
+    // si no llega, se usa el año natural de la fecha (comportamiento anterior).
+    $anioFecha      = (int)date('Y', strtotime($fecha));
+    $anioFiscalPost = (int)post('anio_fiscal');
+    $anioFiscal     = ($anioFiscalPost >= 2000 && $anioFiscalPost <= 2100)
+        ? $anioFiscalPost
+        : $anioFecha;
 
     // Validar trimestre cerrado
     $valTrimestre = validarTrimestreEditable($anioFiscal, $trim);
@@ -127,9 +151,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $db = getDB();
         $data = [$fecha, $provId ?: null,
                  $proveedor['nombre'] ?? post('proveedor_nombre'),
-                 $proveedor['nif'] ?? '',
+                 $proveedor['nif'] ?? post('proveedor_nif'),
                  $base, $pct_iva, $cuota_iva, $pct_iva_ded, $pct_irpf, $cuota_irpf, $pct_irpf_ded,
-                 $total, $descripcion, $notas, $trimNatural, $trimManual, $numero, $categoria, $cat_gasto_id];
+                 $total, $descripcion, $notas, $trimNatural, $trimManual, $anioFiscal,
+                 $numero, $categoria, $cat_gasto_id, $origen, $confianza, $modelo_ia];
         try {
             $db->beginTransaction();
             if ($isEdit) {
@@ -147,9 +172,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                      SET fecha=?,proveedor_id=?,proveedor_nombre=?,proveedor_nif=?,
                          base_imponible=?,porcentaje_iva=?,cuota_iva=?,pct_iva_deducible=?,
                          porcentaje_irpf=?,cuota_irpf=?,pct_irpf_deducible=?,total=?,
-                         descripcion=?,notas=?,trimestre=?,trimestre_manual=?,numero=?,categoria=?,categoria_gasto_id=?
+                         descripcion=?,notas=?,trimestre=?,trimestre_manual=?,anio_fiscal=?,numero=?,categoria=?,categoria_gasto_id=?,
+                         origen=?,confianza=?,modelo_ia=?
                      WHERE id=?"
                 )->execute([...$data, $id]);
+                guardarLineasFacturaRecibida($id, $lineas_post);
                 $db->commit();
                 auditLog('facturas_recibidas', $id, 'editar', $antes, [
                     'base_imponible'    => $base,   'cuota_iva'         => $cuota_iva,
@@ -163,10 +190,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                      (fecha,proveedor_id,proveedor_nombre,proveedor_nif,
                       base_imponible,porcentaje_iva,cuota_iva,pct_iva_deducible,
                       porcentaje_irpf,cuota_irpf,pct_irpf_deducible,total,
-                      descripcion,notas,trimestre,trimestre_manual,numero,categoria,categoria_gasto_id)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                      descripcion,notas,trimestre,trimestre_manual,anio_fiscal,numero,categoria,categoria_gasto_id,
+                      origen,confianza,modelo_ia)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 )->execute($data);
                 $fid = (int)$db->lastInsertId();
+                guardarLineasFacturaRecibida($fid, $lineas_post);
                 $db->commit();
                 auditLog('facturas_recibidas', $fid, 'crear', null, [
                     'numero'            => $numero, 'base_imponible'    => $base,
@@ -210,44 +239,61 @@ require_once __DIR__ . '/../includes/header.php';
 <?php endif; ?>
 
 <?php if (!$isEdit): ?>
-<!-- ═══ PANEL IMPORTAR PDF ═══ -->
-<div class="card mb-3" id="pdfImportCard" style="max-width:700px">
-  <div class="card-header d-flex justify-content-between align-items-center" style="cursor:pointer" onclick="togglePdfPanel()">
-    <span><i class="bi bi-file-earmark-pdf me-2"></i>Importar desde PDF <small class="text-warning ms-2" style="font-size:.72rem;font-weight:400">NUEVO</small></span>
-    <i class="bi bi-chevron-down" id="pdfChevron"></i>
+<!-- ═══ PANEL ESCANEAR / IMPORTAR FACTURA ═══ -->
+<div class="card mb-3" id="scanCard" style="max-width:700px">
+  <div class="card-header d-flex justify-content-between align-items-center" style="cursor:pointer" onclick="toggleScanPanel()">
+    <span><i class="bi bi-camera me-2"></i>Escanear o importar factura <small class="text-warning ms-2" style="font-size:.72rem;font-weight:400">IA</small></span>
+    <i class="bi bi-chevron-down" id="scanChevron"></i>
   </div>
-  <div id="pdfPanel" style="display:none">
+  <div id="scanPanel" style="display:none">
     <div class="card-body">
       <p class="text-muted mb-3" style="font-size:.85rem">
-        Sube la factura en PDF y los campos se rellenarán automáticamente gracias a la extracción local en el servidor.
+        Haz una foto con el móvil o sube un PDF/imagen. La IA rellenará el formulario y tú podrás revisarlo antes de guardar.
+        El documento no se almacena en el servidor.
       </p>
 
-      <!-- Zona drag & drop -->
-      <div id="pdfDropzone"
-           onclick="document.getElementById('pdfFileInput').click()"
-           ondragover="event.preventDefault();this.classList.add('drag-over')"
-           ondragleave="this.classList.remove('drag-over')"
-           ondrop="handleDrop(event)"
-           style="border:2px dashed var(--verde-a);border-radius:12px;padding:2.5rem 1rem;text-align:center;cursor:pointer;transition:all .2s;background:#f8fbf9">
-        <i class="bi bi-cloud-upload" style="font-size:2.5rem;color:var(--verde-a)"></i>
-        <div style="margin-top:.75rem;color:#374151;font-size:.9rem">Arrastra la factura PDF aquí o <strong>haz clic para seleccionar</strong></div>
-        <div style="font-size:.75rem;color:#9ca3af;margin-top:.35rem">Solo archivos PDF · máx. 20 MB</div>
-        <input type="file" id="pdfFileInput" accept=".pdf,application/pdf" style="display:none">
+      <input type="file" id="scanCameraInput" accept="image/*" capture="environment" style="display:none">
+      <input type="file" id="scanFileInput" accept="image/*,application/pdf" style="display:none">
+
+      <div class="row g-2">
+        <div class="col-6">
+          <button type="button" class="btn btn-gold w-100" id="btnScanCamera" style="min-height:54px">
+            <i class="bi bi-camera me-1"></i>Hacer foto
+          </button>
+        </div>
+        <div class="col-6">
+          <button type="button" class="btn btn-outline-secondary w-100" id="btnScanFile" style="min-height:54px">
+            <i class="bi bi-upload me-1"></i>Subir PDF o imagen
+          </button>
+        </div>
       </div>
 
-      <!-- Estado del procesamiento -->
-      <div id="pdfStatus" class="mt-3" style="display:none">
+      <div id="scanDropzone"
+           class="text-center text-muted mt-2"
+           style="border:2px dashed var(--verde-a);border-radius:12px;padding:1rem;font-size:.8rem;cursor:pointer;background:#f8fbf9">
+        <i class="bi bi-cloud-upload me-1"></i>También puedes arrastrar un PDF o imagen aquí
+      </div>
+
+      <div id="scanPreview" class="mt-3" style="display:none">
+        <img id="scanPreviewImg" alt="Vista previa" style="max-width:100%;max-height:220px;border-radius:10px;border:1px solid var(--border,#e5e7eb)">
+        <div class="mt-2">
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="btnScanReset">
+            <i class="bi bi-arrow-counterclockwise me-1"></i>Usar otro documento
+          </button>
+        </div>
+      </div>
+
+      <div id="scanStatus" class="mt-3" style="display:none">
         <div class="d-flex align-items-center gap-2 mb-2">
-          <div class="spinner-border spinner-border-sm text-success" id="pdfSpinner"></div>
-          <span id="pdfStatusText" style="font-size:.87rem">Procesando PDF…</span>
+          <div class="spinner-border spinner-border-sm text-success" id="scanSpinner"></div>
+          <span id="scanStatusText" style="font-size:.87rem">Procesando…</span>
         </div>
-        <div class="progress" style="height:5px">
-          <div class="progress-bar bg-success" id="pdfProgress" style="width:0%;transition:width .3s"></div>
+        <div class="progress" style="height:6px">
+          <div class="progress-bar bg-success" id="scanProgress" style="width:0%;transition:width .25s"></div>
         </div>
       </div>
 
-      <!-- Resultado -->
-      <div id="pdfResult" class="mt-3" style="display:none"></div>
+      <div id="scanResult" class="mt-3" style="display:none"></div>
     </div>
   </div>
 </div>
@@ -258,6 +304,12 @@ require_once __DIR__ . '/../includes/header.php';
   <div class="card-body p-4">
     <form method="post" id="formCompra">
       <?= csrfField() ?>
+      <input type="hidden" name="origen" id="inputOrigen" value="<?= e($fr['origen'] ?? 'manual') ?>">
+      <input type="hidden" name="confianza" id="inputConfianza" value="<?= isset($fr['confianza']) && $fr['confianza'] !== null ? e($fr['confianza']) : '' ?>">
+      <input type="hidden" name="modelo_ia" id="inputModeloIa" value="<?= e($fr['modelo_ia'] ?? '') ?>">
+      <input type="hidden" name="proveedor_nombre" id="inputProveedorNombre" value="<?= e($fr['proveedor_nombre'] ?? '') ?>">
+      <input type="hidden" name="proveedor_nif" id="inputProveedorNif" value="<?= e($fr['proveedor_nif'] ?? '') ?>">
+      <input type="hidden" name="anio_fiscal" id="inputAnioFiscal" value="<?= (int)($fr['anio_fiscal'] ?? date('Y', strtotime($fr['fecha'] ?? date('Y-m-d')))) ?>">
       <div class="row g-3">
         <div class="col-md-8">
           <label class="form-label">Proveedor</label>
@@ -365,20 +417,9 @@ require_once __DIR__ . '/../includes/header.php';
               $anioActual = (int)date('Y');
               $anioFecha = (int)date('Y', strtotime($fr['fecha'] ?? date('Y-m-d')));
 
-              // Determinar trimestre y año a seleccionar
-              if ($isEdit && $fr['trimestre_manual']) {
-                  $trimActual = $fr['trimestre_manual'];
-                  $trimNaturalFecha = trimestre($fr['fecha']);
-                  $anioActualTrim = $anioFecha;
-                  if ($fr['trimestre_manual'] < $trimNaturalFecha) {
-                      $anioActualTrim--;
-                  } elseif ($fr['trimestre_manual'] > $trimNaturalFecha) {
-                      $anioActualTrim++;
-                  }
-              } else {
-                  $trimActual = $trimNatural;
-                  $anioActualTrim = $anioFecha;
-              }
+              // Determinar trimestre y año a seleccionar (año fiscal efectivo)
+              $trimActual     = ($isEdit && $fr['trimestre_manual']) ? $fr['trimestre_manual'] : $trimNatural;
+              $anioActualTrim = (int)($fr['anio_fiscal'] ?? $anioFecha);
 
               // Calcular trimestre y año actual (hoy)
               $trimHoy = trimestre(date('Y-m-d'));
@@ -388,6 +429,11 @@ require_once __DIR__ . '/../includes/header.php';
               $aniosAMostrar = [$anioHoy - 1, $anioHoy];
               if ($trimHoy === 4) {
                   $aniosAMostrar[] = $anioHoy + 1;
+              }
+              // Mantener visible el año fiscal guardado aunque sea más antiguo.
+              if ($isEdit && !empty($fr['anio_fiscal']) && !in_array((int)$fr['anio_fiscal'], $aniosAMostrar, true)) {
+                  $aniosAMostrar[] = (int)$fr['anio_fiscal'];
+                  sort($aniosAMostrar);
               }
 
               // Encontrar el último trimestre cerrado (el más reciente)
@@ -411,8 +457,10 @@ require_once __DIR__ . '/../includes/header.php';
                       ($anioTrim == $ultimoCerrado['anio'] && $t <= $ultimoCerrado['trimestre'])
                   );
                   $disabled = $esCerrado ? 'disabled' : '';
-                  // Seleccionar el trimestre que corresponda
-                  $isSelected = ($anioTrim == $anioActualTrim && $t == $trimActual);
+                  // En facturas nuevas dejamos "Automático" para que el trimestre
+                  // siga a la fecha. Solo se marca una opción si hay trimestre manual.
+                  $isSelected = $isEdit && !empty($fr['trimestre_manual'])
+                      && $anioTrim == $anioActualTrim && $t == $trimActual;
                 ?>
                 <option value="<?= $t ?>" data-anio="<?= $anioTrim ?>" <?= $isSelected ? 'selected' : '' ?> <?= $disabled ?>><?= $label ?><?= $disabled ? ' (cerrado)' : '' ?></option>
                 <?php endfor; ?>
@@ -480,6 +528,50 @@ require_once __DIR__ . '/../includes/header.php';
             <label for="inputDescripcion">Descripción / Concepto</label>
           </div>
         </div>
+
+        <!-- Líneas de la factura (detalle opcional) -->
+        <div class="col-12">
+          <div class="border rounded p-3" style="background:var(--surface-2,#f8fafc)">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <div>
+                <strong style="font-size:.88rem"><i class="bi bi-list-ul me-1"></i>Líneas de la factura</strong>
+                <span class="text-muted" style="font-size:.75rem"> (opcional)</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="btnAddLineaCompra">
+                <i class="bi bi-plus-lg me-1"></i>Añadir línea
+              </button>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-sm align-middle mb-2" id="tablaLineasCompra">
+                <thead>
+                  <tr>
+                    <th style="width:80px">Cant.</th>
+                    <th>Descripción</th>
+                    <th style="width:110px" class="text-end">Precio</th>
+                    <th style="width:100px" class="text-end">Total</th>
+                    <th style="width:36px"></th>
+                  </tr>
+                </thead>
+                <tbody id="lineasCompraBody">
+                  <?php foreach ($lineas as $l): ?>
+                  <tr class="linea-compra-row">
+                    <td><input type="number" name="linea_cantidad[]" class="form-control form-control-sm linea-cant" step="0.001" value="<?= e($l['cantidad']) ?>"></td>
+                    <td><input type="text" name="linea_descripcion[]" class="form-control form-control-sm linea-desc" value="<?= e($l['descripcion']) ?>" placeholder="Concepto"></td>
+                    <td><input type="number" name="linea_precio[]" class="form-control form-control-sm linea-precio text-end" step="0.0001" value="<?= number_format((float)$l['precio'], 4, '.', '') ?>" placeholder="0.00"></td>
+                    <td class="text-end fw-semibold linea-total"><?= money((float)$l['total']) ?></td>
+                    <td><button type="button" class="btn btn-sm btn-outline-danger btn-remove-linea"><i class="bi bi-x"></i></button></td>
+                  </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+            </div>
+            <div class="d-flex justify-content-between align-items-center" style="font-size:.78rem">
+              <span class="text-muted" id="lineasSumaInfo">Sin líneas</span>
+              <button type="button" class="btn btn-sm btn-link p-0 d-none" id="btnUsarBaseLineas">Usar como base imponible</button>
+            </div>
+          </div>
+        </div>
+
         <div class="col-12">
           <label class="form-label">Notas internas</label>
           <textarea name="notas" class="form-control" rows="2"><?= e($fr['notas'] ?? '') ?></textarea>
@@ -497,252 +589,612 @@ require_once __DIR__ . '/../includes/header.php';
 </div>
 
 <style>
-#pdfDropzone.drag-over { background: #e8f4f0 !important; border-color: var(--verde) !important; }
-#pdfImportCard .card-header { background: var(--verde-m); }
+#scanDropzone.drag-over { background: #e8f4f0 !important; border-color: var(--verde) !important; }
+#scanCard .card-header { background: var(--verde-m); }
+#formCompra.form-ia-highlight { box-shadow: 0 0 0 3px rgba(201,168,76,.35); border-radius: 12px; transition: box-shadow .3s; }
 </style>
 
 <script>
 // Token CSRF para peticiones AJAX desde esta página
 const APP_CSRF = document.querySelector('meta[name="csrf-token"]')?.content || '';
+const TRIMESTRES_CERRADOS = <?= json_encode($trimestresCerrados) ?>;
+const TRIMESTRE_ACTIVO = <?= (int)trimestre(date('Y-m-d')) ?>;
+const ANIO_ACTIVO = <?= (int)date('Y') ?>;
 </script>
-<script type="module">
-// ── PDF.js — DESACTIVADO (ahora se procesa en servidor) ───────────
-/*
-import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs';
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs';
+<?php if (!$isEdit): ?>
+<script src="/vendor/pdfjs/pdf.min.js"></script>
+<?php endif; ?>
+<script>
+(function () {
+    'use strict';
 
-async function extractPdfText(file) {
-    const arrayBuffer = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-    let text = '';
-    for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const content = await page.getTextContent();
-        text += content.items.map(s => s.str).join(' ') + '\n';
+    const panel = document.getElementById('scanPanel');
+
+    const csrf        = document.querySelector('meta[name="csrf-token"]')?.content || '';
+    const cameraInput = document.getElementById('scanCameraInput');
+    const fileInput   = document.getElementById('scanFileInput');
+    const dropzone    = document.getElementById('scanDropzone');
+    const preview     = document.getElementById('scanPreview');
+    const previewImg  = document.getElementById('scanPreviewImg');
+    const statusBox   = document.getElementById('scanStatus');
+    const statusText  = document.getElementById('scanStatusText');
+    const progress    = document.getElementById('scanProgress');
+    const spinner     = document.getElementById('scanSpinner');
+    const resultBox   = document.getElementById('scanResult');
+
+    let ultimoBlob  = null;
+    let ultimoNombre = 'factura.jpg';
+    let previewUrl  = null;
+    let avisoPdfPaginas = '';
+
+    function escHtml(s) {
+        return String(s || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
     }
-    return text.trim();
-}
-*/
 
-// ── Procesa el PDF y rellena el formulario ──────────────────────────────────
-async function processPdf(file) {
-    if (!file || file.type !== 'application/pdf') {
-        showResult('error', 'El archivo debe ser un PDF.');
-        return;
+    window.toggleScanPanel = function () {
+        if (!panel) return;
+        const oculto = panel.style.display === 'none';
+        panel.style.display = oculto ? '' : 'none';
+        const chevron = document.getElementById('scanChevron');
+        if (chevron) chevron.className = oculto ? 'bi bi-chevron-up' : 'bi bi-chevron-down';
+    };
+
+    function setFase(texto, pct, indeterminada) {
+        statusBox.style.display = '';
+        statusText.textContent = texto;
+
+        if (indeterminada) {
+            progress.style.width = '100%';
+            progress.classList.add('progress-bar-striped', 'progress-bar-animated');
+        } else {
+            progress.classList.remove('progress-bar-striped', 'progress-bar-animated');
+            progress.style.width = Math.max(0, Math.min(100, pct)) + '%';
+        }
+
+        if (spinner) spinner.style.display = pct >= 100 ? 'none' : '';
     }
-    if (file.size > 20 * 1024 * 1024) {
-        showResult('error', 'El archivo es demasiado grande (máx. 20 MB).');
-        return;
+
+    function ocultarEstado() {
+        statusBox.style.display = 'none';
+        progress.classList.remove('progress-bar-striped', 'progress-bar-animated');
+        progress.style.width = '0%';
     }
 
-    setStatus(true, 'Subiendo y analizando factura en el servidor…', 50);
+    function mostrarError(msg) {
+        resultBox.style.display = '';
+        resultBox.innerHTML =
+            '<div class="alert alert-danger py-2 mb-0" style="font-size:.85rem">' +
+            '<i class="bi bi-exclamation-triangle me-1"></i>' + escHtml(msg) +
+            ' <button type="button" class="btn btn-sm btn-outline-danger ms-2" id="btnReintentarScan">Reintentar</button>' +
+            '</div>';
 
-    let data;
-    try {
-        const formData = new FormData();
-        formData.append('pdf', file);
+        const btn = document.getElementById('btnReintentarScan');
+        if (btn) {
+            btn.addEventListener('click', function () {
+                if (ultimoBlob) subirDocumento(ultimoBlob, ultimoNombre);
+            });
+        }
+    }
 
-        const resp = await fetch('importar_pdf.php', {
-            method: 'POST',
-            body: formData
+    function limpiarResultado() {
+        resultBox.style.display = 'none';
+        resultBox.innerHTML = '';
+    }
+
+    function resetScan() {
+        ultimoBlob = null;
+        avisoPdfPaginas = '';
+        if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrl = null;
+        }
+        preview.style.display = 'none';
+        previewImg.removeAttribute('src');
+        cameraInput.value = '';
+        fileInput.value = '';
+        ocultarEstado();
+        limpiarResultado();
+    }
+
+    function cargarImagen(file) {
+        return new Promise(function (resolve, reject) {
+            const img = new Image();
+            const url = URL.createObjectURL(file);
+            img.onload = function () {
+                URL.revokeObjectURL(url);
+                resolve(img);
+            };
+            img.onerror = function () {
+                URL.revokeObjectURL(url);
+                reject(new Error('No se pudo leer la imagen.'));
+            };
+            img.src = url;
         });
-        data = await resp.json();
-    } catch (err) {
-        showResult('error', 'Error al procesar la factura en el servidor.');
-        setStatus(false);
-        return;
     }
 
-    setStatus(true, '¡Listo!', 100);
-    setTimeout(() => setStatus(false), 600);
+    async function comprimirImagen(file) {
+        let origen;
+        if (window.createImageBitmap) {
+            try {
+                origen = await createImageBitmap(file);
+            } catch (e) {
+                origen = await cargarImagen(file);
+            }
+        } else {
+            origen = await cargarImagen(file);
+        }
 
-    if (data.error) {
-        showResult('error', data.error);
-        return;
+        const anchoOrig = origen.width || origen.naturalWidth;
+        const altoOrig  = origen.height || origen.naturalHeight;
+        const maximo    = 2000;
+        const escala    = Math.min(1, maximo / Math.max(anchoOrig, altoOrig));
+        const ancho     = Math.max(1, Math.round(anchoOrig * escala));
+        const alto      = Math.max(1, Math.round(altoOrig * escala));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = ancho;
+        canvas.height = alto;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, ancho, alto);
+        ctx.drawImage(origen, 0, 0, ancho, alto);
+        if (origen.close) origen.close();
+
+        const blob = await new Promise(function (resolve) {
+            canvas.toBlob(resolve, 'image/jpeg', 0.82);
+        });
+
+        if (!blob) throw new Error('No se pudo preparar la imagen.');
+        return blob;
     }
 
-    // ─── Renderizar Formulario de Confirmación 2-pasos ────────────────────
-    
-    // Función para obtener clase CSS de confianza
-    const getConfClass = (level) => {
-        if (level === 'alta') return 'border-success bg-success-subtle';
-        if (level === 'media') return 'border-warning bg-warning-subtle';
-        return 'border-danger bg-danger-subtle';
-    };
+    async function pdfAPrimeraPagina(file) {
+        if (!window.pdfjsLib) {
+            throw new Error('No se pudo cargar el lector de PDF. Prueba con una foto.');
+        }
 
-    // Checkbox para nuevo proveedor si no hay match
-    let providerInfo = '';
-    if (data.proveedor_id) {
-        providerInfo = `<div class="alert alert-success py-2 mb-2" style="font-size:.85rem">
-            <i class="bi bi-check-circle-fill me-1"></i> Proveedor encontrado: <strong>${escHtml(data.proveedor_nombre)}</strong>
-            <input type="hidden" id="import_prov_id" value="${data.proveedor_id}">
-        </div>`;
-    } else {
-        providerInfo = `<div class="alert alert-warning py-2 mb-2" style="font-size:.85rem">
-            <i class="bi bi-exclamation-triangle-fill me-1"></i> Proveedor no encontrado.
-            <div class="form-check mt-1">
-                <input class="form-check-input" type="checkbox" id="import_crear_prov" checked>
-                <label class="form-check-label" for="import_crear_prov" style="font-size:.75rem">
-                    ¿Crear nuevo proveedor con estos datos?
-                </label>
-            </div>
-            <div class="mt-2 p-2 bg-white rounded border ${getConfClass(data.confianza.nif)}" style="font-size:.78rem;color:#4b5563">
-                <strong>Nombre:</strong> <span id="import_prov_nombre_display">${escHtml(data.proveedor_nombre)}</span><br>
-                <strong>NIF:</strong> <span id="import_prov_nif_display">${escHtml(data.proveedor_nif)}</span>
-            </div>
-        </div>`;
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js';
+        const datos = new Uint8Array(await file.arrayBuffer());
+        const pdf = await window.pdfjsLib.getDocument({ data: datos }).promise;
+        avisoPdfPaginas = pdf.numPages > 1
+            ? 'El PDF tiene ' + pdf.numPages + ' páginas; solo se procesa la primera.'
+            : '';
+        const pagina = await pdf.getPage(1);
+        const base = pagina.getViewport({ scale: 1 });
+        const maximo = 2000;
+        const escala = Math.min(maximo / base.width, maximo / base.height);
+        const viewport = pagina.getViewport({ scale: escala });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.ceil(viewport.width));
+        canvas.height = Math.max(1, Math.ceil(viewport.height));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        await pagina.render({ canvasContext: ctx, viewport: viewport }).promise;
+
+        const blob = await new Promise(function (resolve) {
+            canvas.toBlob(resolve, 'image/jpeg', 0.85);
+        });
+
+        if (!blob) throw new Error('No se pudo convertir el PDF.');
+        return blob;
     }
 
-    const html = `
-        <div class="verification-step bg-white p-3 border rounded shadow-sm">
-            <h6 class="mb-3" style="font-size:.9rem;color:var(--verde-a)"><i class="bi bi-1-circle me-1"></i> Paso 1: Revisar y confirmar datos</h6>
-            
-            ${providerInfo}
+    async function prepararYSubir(file) {
+        if (!file) return;
 
-            <div class="row g-2 mt-2">
-                <div class="col-md-6 text-start">
-                    <label class="form-label mb-0" style="font-size:.75rem">Nº Factura</label>
-                    <input type="text" id="import_numero" class="form-control form-control-sm ${getConfClass(data.confianza.numero)}" value="${escHtml(data.factura_numero)}">
-                </div>
-                <div class="col-md-6 text-start">
-                    <label class="form-label mb-0" style="font-size:.75rem">Fecha</label>
-                    <input type="date" id="import_fecha" class="form-control form-control-sm ${getConfClass(data.confianza.fecha)}" value="${data.factura_fecha}">
-                </div>
-                <div class="col-md-5 text-start">
-                    <label class="form-label mb-0" style="font-size:.75rem">Base Imponible (€)</label>
-                    <input type="number" step="0.01" id="import_base" class="form-control form-control-sm ${getConfClass(data.confianza.base)}" value="${data.base_imponible.toFixed(2)}" oninput="recalcImportModal()">
-                </div>
-                <div class="col-md-3 text-start">
-                    <label class="form-label mb-0" style="font-size:.75rem">IVA %</label>
-                    <select id="import_iva" class="form-select form-select-sm" onchange="recalcImportModal()">
-                        <option value="21" ${data.porcentaje_iva == 21 ? 'selected' : ''}>21%</option>
-                        <option value="10" ${data.porcentaje_iva == 10 ? 'selected' : ''}>10%</option>
-                        <option value="4" ${data.porcentaje_iva == 4 ? 'selected' : ''}>4%</option>
-                        <option value="0" ${data.porcentaje_iva == 0 ? 'selected' : ''}>0%</option>
-                    </select>
-                </div>
-                <div class="col-md-4 text-start">
-                    <label class="form-label mb-0" style="font-size:.75rem">Total (€)</label>
-                    <input type="text" id="import_total_display" class="form-control form-control-sm fw-bold ${getConfClass(data.confianza.total)}" readonly value="${fmt(data.total)}">
-                </div>
-                <div class="col-12 text-start">
-                    <label class="form-label mb-0" style="font-size:.75rem">Concepto / Descripción</label>
-                    <input type="text" id="import_desc" class="form-control form-control-sm" value="${escHtml(data.descripcion)}" maxlength="200">
-                </div>
-                ${data.proveedor_direccion ? `<div class="col-12 text-start text-muted" style="font-size:.74rem"><i class="bi bi-geo-alt me-1"></i>${escHtml(data.proveedor_direccion)}</div>` : ''}
-            </div>
+        limpiarResultado();
 
-            ${data.lineas && data.lineas.length > 0 ? `
-            <div class="mt-3">
-              <div style="font-size:.74rem;font-weight:600;color:var(--text-2);margin-bottom:.4rem;text-transform:uppercase;letter-spacing:.05em;">
-                <i class="bi bi-list-ul me-1"></i>Líneas detectadas (${data.lineas.length})
-              </div>
-              <table class="table table-sm mb-0" style="font-size:.78rem;">
-                <thead><tr><th style="width:50px">Cant.</th><th>Descripción</th><th class="text-end" style="width:90px">Importe</th></tr></thead>
-                <tbody>${data.lineas.map(l => `<tr><td>${l.cantidad}</td><td>${escHtml(l.descripcion)}</td><td class="text-end">${l.importe.toLocaleString('es-ES',{minimumFractionDigits:2})} €</td></tr>`).join('')}</tbody>
-              </table>
-            </div>` : ''}
+        if (file.size > 20 * 1024 * 1024) {
+            mostrarError('El archivo supera los 20 MB.');
+            return;
+        }
 
-            <div class="mt-2 text-muted" style="font-size:.7rem; font-style: italic;">
-                * Colores indican nivel de confianza en la detección automática.
-            </div>
-
-            <div class="mt-4 text-end border-top pt-3">
-                <button type="button" class="btn btn-sm btn-outline-secondary me-2" onclick="document.getElementById('pdfResult').style.display='none'">Cancelar</button>
-                <button type="button" class="btn btn-sm btn-success px-4" id="btnConfirmImport">
-                    <i class="bi bi-check-lg me-1"></i> Confirmar y guardar
-                </button>
-            </div>
-        </div>
-    `;
-
-    showResult('info', html);
-
-    // Función interna para recalcular en el modal
-    window.recalcImportModal = () => {
-        const base = parseFloat(document.getElementById('import_base').value) || 0;
-        const pct  = parseFloat(document.getElementById('import_iva').value)  || 0;
-        const total = base * (1 + pct/100);
-        document.getElementById('import_total_display').value = total.toLocaleString('es-ES', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' €';
-    };
-
-    // Evento para el botón de confirmar final
-    document.getElementById('btnConfirmImport').onclick = async () => {
-        const btn = document.getElementById('btnConfirmImport');
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Guardando…';
-
-        const finalData = {
-            proveedor_id:   document.getElementById('import_prov_id')?.value || null,
-            crear_prov:     document.getElementById('import_crear_prov')?.checked || false,
-            prov_nombre:    data.proveedor_nombre,
-            prov_nif:       data.proveedor_nif,
-            prov_dir:       data.proveedor_direccion,
-            numero:         document.getElementById('import_numero').value,
-            fecha:          document.getElementById('import_fecha').value,
-            base_imponible: document.getElementById('import_base').value,
-            pct_iva:        document.getElementById('import_iva').value,
-            descripcion:    document.getElementById('import_desc').value,
-            action:         'import_pdf_save',
-            csrf_token:     APP_CSRF
-        };
+        setFase('Preparando imagen…', 0, true);
 
         try {
-            const resp = await fetch('nueva.php', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams(finalData)
-            });
-            
-            const result = await resp.json();
-            if (result.ok) {
-                window.location.href = '/compras/';
-            } else {
-                showResult('error', result.error || 'Error al guardar la factura. Revisa los datos.');
-                btn.disabled = false;
-                btn.innerHTML = '<i class="bi bi-check-lg me-1"></i> Confirmar y guardar';
-            }
-        } catch (err) {
-            showResult('error', 'Error de conexión al guardar.');
-            btn.disabled = false;
-            btn.innerHTML = '<i class="bi bi-check-lg me-1"></i> Confirmar y guardar';
+            const esPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+            const blob = esPdf ? await pdfAPrimeraPagina(file) : await comprimirImagen(file);
+
+            ultimoBlob = blob;
+            ultimoNombre = 'factura.jpg';
+
+            if (previewUrl) URL.revokeObjectURL(previewUrl);
+            previewUrl = URL.createObjectURL(blob);
+            previewImg.src = previewUrl;
+            preview.style.display = '';
+
+            subirDocumento(blob, ultimoNombre);
+        } catch (e) {
+            ocultarEstado();
+            mostrarError(e.message || 'No se pudo preparar el documento.');
         }
-    };
-}
-
-function escHtml(s) {
-    return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
-function fmt(v) {
-    return (v||0).toLocaleString('es-ES',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' €';
-}
-function setStatus(show, msg = '', pct = 0) {
-    const el = document.getElementById('pdfStatus');
-    el.style.display = show ? '' : 'none';
-    if (show) {
-        document.getElementById('pdfStatusText').textContent = msg;
-        document.getElementById('pdfProgress').style.width = pct + '%';
-        document.getElementById('pdfSpinner').style.display = pct >= 100 ? 'none' : '';
     }
-}
-function showResult(type, html) {
-    const el = document.getElementById('pdfResult');
-    el.style.display = '';
-    el.innerHTML = type === 'error'
-        ? `<div class="alert alert-danger py-2 mb-0" style="font-size:.85rem"><i class="bi bi-exclamation-triangle me-1"></i>${html}</div>`
-        : `<div class="p-1 mb-0">${html}</div>`;
-}
 
-// ── Event listeners ─────────────────────────────────────────────────────────
-document.getElementById('pdfFileInput')?.addEventListener('change', e => {
-    if (e.target.files[0]) processPdf(e.target.files[0]);
-});
-window.handleDrop = function(e) {
-    e.preventDefault();
-    document.getElementById('pdfDropzone').classList.remove('drag-over');
-    const file = e.dataTransfer.files[0];
-    if (file) processPdf(file);
-};
+    function subirDocumento(blob, nombre) {
+        if (!blob) return;
+
+        setFase('Subiendo documento… 0%', 0, false);
+
+        const form = new FormData();
+        form.append('documento', blob, nombre);
+        form.append('csrf_token', csrf);
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', 'analizar_ia.php');
+        xhr.timeout = 120000;
+
+        xhr.upload.onprogress = function (ev) {
+            if (ev.lengthComputable) {
+                const pct = Math.max(1, Math.min(99, Math.round(ev.loaded / ev.total * 100)));
+                setFase('Subiendo documento… ' + pct + '%', pct, false);
+            }
+        };
+
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState === 2) setFase('Analizando con IA…', 0, true);
+        };
+
+        xhr.onload = function () {
+            let data = null;
+            try {
+                data = JSON.parse(xhr.responseText);
+            } catch (e) {
+                data = null;
+            }
+
+            if (xhr.status === 401 || (data && typeof data.error === 'string' && data.error.toLowerCase().includes('sesión'))) {
+                window.location.href = '/login.php?reason=timeout';
+                return;
+            }
+
+            if (!data) {
+                ocultarEstado();
+                mostrarError('El servidor devolvió una respuesta no válida. Inténtalo de nuevo.');
+                return;
+            }
+
+            if (xhr.status === 200 && data.ok) {
+                setFase('Validando datos…', 0, true);
+                aplicarDatosExtraidos(data);
+                setFase('Listo', 100, false);
+                setTimeout(ocultarEstado, 900);
+                return;
+            }
+
+            ocultarEstado();
+            mostrarError(data.error || 'No se pudo analizar la factura.');
+        };
+
+        xhr.onerror = function () {
+            ocultarEstado();
+            mostrarError('Error de conexión al subir la factura.');
+        };
+
+        xhr.ontimeout = function () {
+            ocultarEstado();
+            mostrarError('La operación ha tardado demasiado. Inténtalo de nuevo.');
+        };
+
+        xhr.send(form);
+    }
+
+    function setSelectValor(id, valor) {
+        const sel = document.getElementById(id);
+        if (!sel) return;
+
+        const val = String(valor);
+        if (!Array.from(sel.options).some(function (o) { return o.value === val; })) {
+            const opt = document.createElement('option');
+            opt.value = val;
+            opt.textContent = val + '%';
+            sel.appendChild(opt);
+        }
+        sel.value = val;
+    }
+
+    function addLineaCompra(linea) {
+        const tbody = document.getElementById('lineasCompraBody');
+        if (!tbody) return null;
+
+        const tr = document.createElement('tr');
+        tr.className = 'linea-compra-row';
+
+        const tdCant = document.createElement('td');
+        const inpCant = document.createElement('input');
+        inpCant.type = 'number';
+        inpCant.name = 'linea_cantidad[]';
+        inpCant.className = 'form-control form-control-sm linea-cant';
+        inpCant.step = '0.001';
+        inpCant.value = linea && linea.cantidad != null ? linea.cantidad : 1;
+        tdCant.appendChild(inpCant);
+
+        const tdDesc = document.createElement('td');
+        const inpDesc = document.createElement('input');
+        inpDesc.type = 'text';
+        inpDesc.name = 'linea_descripcion[]';
+        inpDesc.className = 'form-control form-control-sm linea-desc';
+        inpDesc.placeholder = 'Concepto';
+        inpDesc.value = linea && linea.descripcion ? linea.descripcion : '';
+        tdDesc.appendChild(inpDesc);
+
+        const tdPrecio = document.createElement('td');
+        const inpPrecio = document.createElement('input');
+        inpPrecio.type = 'number';
+        inpPrecio.name = 'linea_precio[]';
+        inpPrecio.className = 'form-control form-control-sm linea-precio text-end';
+        inpPrecio.step = '0.0001';
+        inpPrecio.placeholder = '0.00';
+        let precio = '';
+        if (linea) {
+            if (linea.precio_unitario != null) {
+                precio = linea.precio_unitario;
+            } else if (linea.precio != null) {
+                precio = linea.precio;
+            } else if (linea.importe != null && Number(linea.cantidad) > 0) {
+                precio = (Number(linea.importe) / Number(linea.cantidad)).toFixed(4);
+            }
+        }
+        inpPrecio.value = precio;
+        tdPrecio.appendChild(inpPrecio);
+
+        const tdTotal = document.createElement('td');
+        tdTotal.className = 'text-end fw-semibold linea-total';
+        tdTotal.textContent = '—';
+
+        const tdQuitar = document.createElement('td');
+        const btnQuitar = document.createElement('button');
+        btnQuitar.type = 'button';
+        btnQuitar.className = 'btn btn-sm btn-outline-danger btn-remove-linea';
+        btnQuitar.innerHTML = '<i class="bi bi-x"></i>';
+        tdQuitar.appendChild(btnQuitar);
+
+        tr.appendChild(tdCant);
+        tr.appendChild(tdDesc);
+        tr.appendChild(tdPrecio);
+        tr.appendChild(tdTotal);
+        tr.appendChild(tdQuitar);
+        tbody.appendChild(tr);
+
+        return tr;
+    }
+
+    function recalcLineasCompra() {
+        let suma = 0;
+        let n = 0;
+
+        document.querySelectorAll('#lineasCompraBody .linea-compra-row').forEach(function (row) {
+            const cant = parseFloat(row.querySelector('.linea-cant').value) || 0;
+            const precio = parseFloat(row.querySelector('.linea-precio').value) || 0;
+            const total = Math.round(cant * precio * 100) / 100;
+            const celda = row.querySelector('.linea-total');
+
+            celda.textContent = total !== 0
+                ? total.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'
+                : '—';
+
+            suma += total;
+            n++;
+        });
+
+        const info = document.getElementById('lineasSumaInfo');
+        const btn = document.getElementById('btnUsarBaseLineas');
+        if (!info || !btn) return;
+
+        if (n === 0) {
+            info.textContent = 'Sin líneas';
+            btn.classList.add('d-none');
+            return;
+        }
+
+        info.textContent = n + (n === 1 ? ' línea' : ' líneas') + ' · Suma: ' +
+            suma.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+
+        if (suma > 0) {
+            btn.classList.remove('d-none');
+        } else {
+            btn.classList.add('d-none');
+        }
+    }
+
+    function aplicarLineas(lineas) {
+        const tbody = document.getElementById('lineasCompraBody');
+        if (!tbody) return;
+
+        tbody.innerHTML = '';
+        (lineas || []).forEach(function (l) {
+            addLineaCompra(l);
+        });
+        recalcLineasCompra();
+    }
+
+    function aplicarDatosExtraidos(data) {
+        const ts = window._tomSelectProveedor;
+
+        if (data.proveedor_id && ts) {
+            const val = String(data.proveedor_id);
+            if (!ts.options[val]) {
+                ts.addOption({
+                    value: val,
+                    text: data.proveedor_nombre + (data.proveedor_nif ? ' — ' + data.proveedor_nif : ''),
+                });
+            }
+            ts.setValue(val, true);
+        } else if (data.proveedor_nombre || data.proveedor_nif) {
+            if (typeof window.abrirModalProveedor === 'function') {
+                window.abrirModalProveedor({
+                    nombre: data.proveedor_nombre || '',
+                    nif: data.proveedor_nif || '',
+                    direccion: data.proveedor_direccion || '',
+                    ciudad: data.proveedor_ciudad || '',
+                    cp: data.proveedor_cp || '',
+                    provincia: data.proveedor_provincia || '',
+                });
+            }
+        }
+
+        const set = function (id, valor) {
+            const el = document.getElementById(id);
+            if (el && valor !== undefined && valor !== null) el.value = valor;
+        };
+
+        set('inputNumero', data.factura_numero || '');
+        set('inputFecha', data.factura_fecha || '');
+        set('baseInput', (Number(data.base_imponible) || 0).toFixed(2));
+        set('inputDescripcion', data.descripcion || '');
+        setSelectValor('pctIvaCompra', Number(data.porcentaje_iva) || 0);
+
+        if (Number(data.porcentaje_irpf) > 0) {
+            const cat = document.getElementById('selectCategoria');
+            if (cat) cat.value = 'arrendamiento';
+            setSelectValor('pctIrpfCompra', Number(data.porcentaje_irpf));
+            if (typeof window.onCategoriaChange === 'function') window.onCategoriaChange();
+        }
+
+        set('inputOrigen', 'ia');
+        set('inputConfianza', data.confianza_global != null ? data.confianza_global : '');
+        set('inputModeloIa', data.modelo || '');
+        set('inputProveedorNombre', data.proveedor_nombre || '');
+        set('inputProveedorNif', data.proveedor_nif || '');
+
+        aplicarLineas(data.lineas || []);
+
+        if (typeof window.recalcCompra === 'function') window.recalcCompra();
+
+        const fechaEl = document.getElementById('inputFecha');
+        if (fechaEl) fechaEl.dispatchEvent(new Event('change'));
+
+        if (typeof window.preguntarTrimestreFactura === 'function') {
+            window.preguntarTrimestreFactura(data.factura_fecha);
+        }
+
+        const conf = Math.round((Number(data.confianza_global) || 0) * 100);
+        const color = conf >= 80 ? 'success' : (conf >= 55 ? 'warning' : 'danger');
+
+        let html = '<div class="alert alert-' + color + ' py-2 mb-0" style="font-size:.85rem">';
+        html += '<div><i class="bi bi-stars me-1"></i><strong>Datos extraídos por IA</strong> · confianza ' + conf + '%';
+        if (data.latencia_ms) html += ' · ' + Math.round(data.latencia_ms / 1000) + ' s';
+        html += '</div>';
+
+        if (avisoPdfPaginas) {
+            html += '<div class="mt-1"><i class="bi bi-exclamation-circle me-1"></i>' + escHtml(avisoPdfPaginas) + '</div>';
+        }
+
+        if (Array.isArray(data.faltan) && data.faltan.length) {
+            const etiquetas = { proveedor: 'proveedor', numero: 'número', fecha: 'fecha', importe: 'importe' };
+            html += '<div class="mt-1"><i class="bi bi-exclamation-circle me-1"></i>Faltan: <strong>' +
+                data.faltan.map(function (f) { return etiquetas[f] || f; }).join(', ') +
+                '</strong>. Complétalos en el formulario.</div>';
+        }
+
+        if (!data.proveedor_id && (data.proveedor_nombre || data.proveedor_nif)) {
+            html += '<div class="mt-1"><i class="bi bi-truck me-1"></i>Proveedor no encontrado: se ha abierto la ventana para crearlo con los datos detectados.</div>';
+        }
+
+        if (Array.isArray(data.avisos) && data.avisos.length) {
+            html += '<ul class="mb-0 mt-1 ps-4">' + data.avisos.map(function (a) {
+                return '<li>' + escHtml(a) + '</li>';
+            }).join('') + '</ul>';
+        }
+
+        if (data.duplicado) {
+            html += '<div class="mt-2"><i class="bi bi-exclamation-triangle-fill me-1"></i>' +
+                '<strong>Posible duplicado:</strong> ya existe la factura ' +
+                '<a href="/compras/nueva.php?id=' + encodeURIComponent(data.duplicado.id) + '" target="_blank" rel="noopener">' +
+                escHtml(data.duplicado.numero) + '</a> (' +
+                escHtml(data.duplicado.proveedor_nombre || '') + ', ' +
+                escHtml(data.duplicado.fecha || '') + ').</div>';
+        }
+
+        html += '</div>';
+        resultBox.style.display = '';
+        resultBox.innerHTML = html;
+
+        const form = document.getElementById('formCompra');
+        if (form) {
+            form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            form.classList.add('form-ia-highlight');
+            setTimeout(function () { form.classList.remove('form-ia-highlight'); }, 2200);
+        }
+    }
+
+    // ── Eventos ──────────────────────────────────────────────
+    document.getElementById('btnScanCamera')?.addEventListener('click', function () { cameraInput.click(); });
+    document.getElementById('btnScanFile')?.addEventListener('click', function () { fileInput.click(); });
+    document.getElementById('btnScanReset')?.addEventListener('click', resetScan);
+
+    cameraInput?.addEventListener('change', function (e) {
+        const f = e.target.files[0];
+        e.target.value = '';
+        if (f) prepararYSubir(f);
+    });
+    fileInput?.addEventListener('change', function (e) {
+        const f = e.target.files[0];
+        e.target.value = '';
+        if (f) prepararYSubir(f);
+    });
+
+    dropzone?.addEventListener('click', function () { fileInput.click(); });
+    dropzone?.addEventListener('dragover', function (e) {
+        e.preventDefault();
+        dropzone.classList.add('drag-over');
+    });
+    dropzone?.addEventListener('dragleave', function () {
+        dropzone.classList.remove('drag-over');
+    });
+    dropzone?.addEventListener('drop', function (e) {
+        e.preventDefault();
+        dropzone.classList.remove('drag-over');
+        if (e.dataTransfer.files[0]) prepararYSubir(e.dataTransfer.files[0]);
+    });
+
+    document.getElementById('btnAddLineaCompra')?.addEventListener('click', function () {
+        const tr = addLineaCompra();
+        if (tr) tr.querySelector('.linea-desc').focus();
+        recalcLineasCompra();
+    });
+
+    document.getElementById('lineasCompraBody')?.addEventListener('input', recalcLineasCompra);
+    document.getElementById('lineasCompraBody')?.addEventListener('click', function (e) {
+        const btn = e.target.closest('.btn-remove-linea');
+        if (btn) {
+            btn.closest('tr').remove();
+            recalcLineasCompra();
+        }
+    });
+
+    document.getElementById('btnUsarBaseLineas')?.addEventListener('click', function () {
+        let suma = 0;
+        document.querySelectorAll('#lineasCompraBody .linea-compra-row').forEach(function (row) {
+            const cant = parseFloat(row.querySelector('.linea-cant').value) || 0;
+            const precio = parseFloat(row.querySelector('.linea-precio').value) || 0;
+            suma += Math.round(cant * precio * 100) / 100;
+        });
+
+        const base = document.getElementById('baseInput');
+        if (base) {
+            base.value = suma.toFixed(2);
+            if (typeof window.recalcCompra === 'function') window.recalcCompra();
+        }
+    });
+
+    recalcLineasCompra();
+
+    if (panel && new URLSearchParams(window.location.search).get('escanear') === '1') {
+        panel.style.display = '';
+        const chevron = document.getElementById('scanChevron');
+        if (chevron) chevron.className = 'bi bi-chevron-up';
+        setTimeout(function () {
+            panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 200);
+    }
+})();
 </script>
 
 <script>
@@ -751,6 +1203,22 @@ document.addEventListener('DOMContentLoaded', function() {
     if (typeof TomSelect !== 'undefined') {
         window._tomSelectProveedor = new TomSelect('#selectProveedor', { create: false, sortField: 'text' });
     }
+
+    // ── Abrir modal de proveedor con datos pre-rellenados (escaneo IA) ──
+    window.abrirModalProveedor = function (datos) {
+        document.getElementById('mp_nombre').value    = datos.nombre || '';
+        document.getElementById('mp_nif').value       = datos.nif || '';
+        document.getElementById('mp_direccion').value = datos.direccion || '';
+        document.getElementById('mp_ciudad').value    = datos.ciudad || '';
+        document.getElementById('mp_cp').value        = datos.cp || '';
+        document.getElementById('mp_provincia').value = datos.provincia || '';
+
+        const el = document.getElementById('modalNuevoProveedor');
+        const modal = bootstrap.Modal.getOrCreateInstance
+            ? bootstrap.Modal.getOrCreateInstance(el)
+            : new bootstrap.Modal(el);
+        modal.show();
+    };
 
     // ── Modal nuevo proveedor ──────────────────────────────
     document.getElementById('btnGuardarProveedor').addEventListener('click', async function() {
@@ -943,6 +1411,11 @@ document.addEventListener('DOMContentLoaded', function() {
             var selectedOption = this.selectedOptions[0];
             var anioSeleccionado = (selectedOption && selectedOption.dataset && selectedOption.dataset.anio) ? parseInt(selectedOption.dataset.anio) : anioFecha;
 
+            var anioFiscalInput = document.getElementById('inputAnioFiscal');
+            if (anioFiscalInput) {
+                anioFiscalInput.value = trimManual ? anioSeleccionado : anioFecha;
+            }
+
             console.log('Change triggered:', { fecha: fecha, trimNatural: trimNatural, anioFecha: anioFecha, trimManual: trimManual, anioSeleccionado: anioSeleccionado });
 
             if (!trimManual) {
@@ -986,6 +1459,10 @@ document.addEventListener('DOMContentLoaded', function() {
                                     }
                                 }
                             }
+                            var anioFiscalCancelar = document.getElementById('inputAnioFiscal');
+                            if (anioFiscalCancelar) {
+                                anioFiscalCancelar.value = trimManualPrevio ? anioPrevio : anioFecha;
+                            }
                             updateTrimestreInfo();
                             modal.hide();
                         };
@@ -1012,25 +1489,135 @@ document.addEventListener('DOMContentLoaded', function() {
             if (!trimManualEl || !trimManualEl.value) {
                 trimManualPrevio = '';
                 anioPrevio = anioFecha;
+                var anioFiscalFecha = document.getElementById('inputAnioFiscal');
+                if (anioFiscalFecha) anioFiscalFecha.value = anioFecha;
             }
             updateTrimestreInfo();
         });
     }
 
+    // ── Pregunta de trimestre para facturas escaneadas ──
+    function buscarOpcionTrimestre(trim, anio) {
+        if (!trimManualEl) return null;
+        for (var i = 0; i < trimManualEl.options.length; i++) {
+            var opt = trimManualEl.options[i];
+            if (Number(opt.value) === Number(trim) && Number(opt.dataset.anio) === Number(anio)) {
+                return opt;
+            }
+        }
+        return null;
+    }
+
+    function trimestreEstaCerrado(trim, anio) {
+        return Array.isArray(TRIMESTRES_CERRADOS) && TRIMESTRES_CERRADOS.indexOf(anio + '-' + trim) !== -1;
+    }
+
+    function seleccionarTrimestreManual(trim, anio) {
+        if (!trimManualEl) return;
+
+        var anioFiscalInput = document.getElementById('inputAnioFiscal');
+
+        if (trim === null) {
+            trimManualEl.value = '';
+            trimManualPrevio = '';
+            anioPrevio = anio;
+            if (anioFiscalInput) anioFiscalInput.value = anio;
+        } else {
+            var opt = buscarOpcionTrimestre(trim, anio);
+            if (opt) {
+                trimManualEl.selectedIndex = opt.index;
+                trimManualPrevio = String(trim);
+                anioPrevio = Number(anio);
+                if (anioFiscalInput) anioFiscalInput.value = anio;
+            }
+        }
+        updateTrimestreInfo();
+    }
+
+    window.preguntarTrimestreFactura = function (fecha) {
+        if (!fecha) return;
+
+        var fechaDate = new Date(fecha + 'T00:00:00');
+        if (isNaN(fechaDate.getTime())) return;
+
+        var modalEl = document.getElementById('modalTrimestreFactura');
+        if (!modalEl) return;
+
+        var trimNatural = getTrimestreFromFecha(fecha);
+        var anioNatural = fechaDate.getFullYear();
+
+        if (trimNatural === TRIMESTRE_ACTIVO && anioNatural === ANIO_ACTIVO) {
+            return;
+        }
+
+        if (trimManualEl && trimManualEl.value) {
+            return;
+        }
+
+        var opcionNatural  = buscarOpcionTrimestre(trimNatural, anioNatural);
+        var opcionActiva   = buscarOpcionTrimestre(TRIMESTRE_ACTIVO, ANIO_ACTIVO);
+        var naturalCerrado = trimestreEstaCerrado(trimNatural, anioNatural);
+        var activoCerrado  = trimestreEstaCerrado(TRIMESTRE_ACTIVO, ANIO_ACTIVO);
+        var naturalDisponible = !!opcionNatural && !opcionNatural.disabled;
+        var activoDisponible  = !!opcionActiva && !opcionActiva.disabled;
+
+        document.getElementById('mtfFecha').textContent = fechaDate.toLocaleDateString('es-ES');
+        document.getElementById('mtfNatural').textContent = 'T' + trimNatural + '/' + anioNatural;
+        document.getElementById('mtfActivo').textContent = 'T' + TRIMESTRE_ACTIVO + '/' + ANIO_ACTIVO;
+
+        var notas = [];
+        if (naturalCerrado) {
+            notas.push('El trimestre natural está cerrado: no se puede registrar ahí.');
+        }
+        if (!naturalDisponible) {
+            notas.push('El trimestre natural no está disponible en el selector.');
+        }
+        if (activoCerrado) {
+            notas.push('El trimestre activo está cerrado: elige otro trimestre abierto.');
+        }
+        if (!activoDisponible) {
+            notas.push('El trimestre activo no está disponible en el selector.');
+        }
+        document.getElementById('mtfNota').textContent = notas.join(' ');
+
+        var btnNatural = document.getElementById('btnMtfNatural');
+        var btnActivo  = document.getElementById('btnMtfActivo');
+        btnNatural.disabled = naturalCerrado || !naturalDisponible;
+        btnActivo.disabled  = activoCerrado || !activoDisponible;
+
+        btnNatural.onclick = function () {
+            seleccionarTrimestreManual(null, anioNatural);
+            bootstrap.Modal.getInstance(modalEl).hide();
+        };
+        btnActivo.onclick = function () {
+            seleccionarTrimestreManual(TRIMESTRE_ACTIVO, ANIO_ACTIVO);
+            bootstrap.Modal.getInstance(modalEl).hide();
+        };
+
+        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    };
+
     updateTrimestreInfo();
 
-    window.togglePdfPanel = function() {
-        const panel   = document.getElementById('pdfPanel');
-        const chevron = document.getElementById('pdfChevron');
-        const hidden  = panel.style.display === 'none';
-        panel.style.display  = hidden ? '' : 'none';
-        chevron.className = hidden ? 'bi bi-chevron-up' : 'bi bi-chevron-down';
-    }
     window.onCategoriaChange();
     window.recalcCompra();
 
     // ── Spinner en submit ────────────────────────────────
     document.getElementById('formCompra').addEventListener('submit', function() {
+        // Seguridad: sincronizar el año fiscal con el trimestre/ fecha elegidos.
+        const anioFiscalEl = document.getElementById('inputAnioFiscal');
+        const fechaValor   = document.getElementById('inputFecha')?.value;
+        if (anioFiscalEl) {
+            if (trimManualEl && trimManualEl.value) {
+                const opt = trimManualEl.selectedOptions[0];
+                if (opt && opt.dataset && opt.dataset.anio) {
+                    anioFiscalEl.value = opt.dataset.anio;
+                }
+            } else if (fechaValor) {
+                anioFiscalEl.value = new Date(fechaValor + 'T00:00:00').getFullYear();
+            }
+        }
+
         const btn = document.getElementById('btnSubmit');
         const spinner = document.getElementById('submitSpinner');
         const icon = document.getElementById('submitIcon');
@@ -1043,6 +1630,29 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 </script>
+
+<?php if (!$isEdit): ?>
+<!-- ── Modal: trimestre de la factura escaneada ──────────────────────── -->
+<div class="modal fade" id="modalTrimestreFactura" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header bg-warning text-dark">
+        <h5 class="modal-title"><i class="bi bi-calendar3 me-2"></i>Trimestre de la factura</h5>
+      </div>
+      <div class="modal-body">
+        <p class="mb-2">La factura tiene fecha <strong id="mtfFecha"></strong> y corresponde al <strong id="mtfNatural"></strong>.</p>
+        <p class="mb-2">El trimestre activo ahora es <strong id="mtfActivo"></strong>.</p>
+        <p class="text-muted mb-0" style="font-size:.85rem" id="mtfNota"></p>
+      </div>
+      <div class="modal-footer flex-column flex-sm-row gap-2">
+        <button type="button" class="btn btn-outline-secondary" id="btnMtfNatural">Mantener en su trimestre natural</button>
+        <button type="button" class="btn btn-gold" id="btnMtfActivo">Asignar al trimestre activo</button>
+        <button type="button" class="btn btn-link" data-bs-dismiss="modal" id="btnMtfOtro">Elegir otro trimestre</button>
+      </div>
+    </div>
+  </div>
+</div>
+<?php endif; ?>
 
 <!-- ── Modal: Nuevo proveedor ────────────────────────────────────────── -->
 <div class="modal fade" id="modalNuevoProveedor" tabindex="-1">

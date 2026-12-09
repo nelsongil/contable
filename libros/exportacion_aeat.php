@@ -14,19 +14,19 @@ if (!in_array($trim, [0, 1, 2, 3, 4])) $trim = 0;
 $anios = $db->query(
     "SELECT DISTINCT YEAR(fecha) anio FROM facturas_emitidas
      UNION
-     SELECT DISTINCT YEAR(fecha) FROM facturas_recibidas
+     SELECT DISTINCT COALESCE(anio_fiscal, YEAR(fecha)) FROM facturas_recibidas
      ORDER BY anio DESC"
 )->fetchAll(PDO::FETCH_COLUMN);
 if (!$anios) $anios = [(int)date('Y')];
 
 // Contar facturas para el período seleccionado (informativo)
 $whereE  = "WHERE fe.estado NOT IN ('borrador','cancelada') AND YEAR(fe.fecha) = ?";
-$whereR  = "WHERE YEAR(fr.fecha) = ?";
+$whereR  = "WHERE COALESCE(fr.anio_fiscal, YEAR(fr.fecha)) = ?";
 $paramsE = [$anio];
 $paramsR = [$anio];
 if ($trim) {
     $whereE  .= " AND fe.trimestre = ?"; $paramsE[] = $trim;
-    $whereR  .= " AND fr.trimestre = ?"; $paramsR[] = $trim;
+    $whereR  .= " AND COALESCE(fr.trimestre_manual, fr.trimestre) = ?"; $paramsR[] = $trim;
 }
 $stmtE  = $db->prepare("SELECT COUNT(*) FROM facturas_emitidas fe $whereE");
 $stmtE->execute($paramsE);

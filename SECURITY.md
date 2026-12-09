@@ -18,7 +18,7 @@ Documento con las directrices y medidas de seguridad implementadas.
 - **Sanitización**: Todos los inputs pasan por `trim()` y cast de tipo (ej. `(int)`).
 - **Escapado**: El output HTML se procesa con `htmlspecialchars()` a través del helper `e()`.
 - **Consultas**: Uso estricto de PDO *Prepared Statements*.
-- **Archivos**: Las subidas se limitan a PDF/JPG/PNG, con límite de tamaño y renombrado automático (evitar nombres originales).
+- **Archivos**: Las subidas se limitan a PDF/JPG/PNG, con límite de tamaño y MIME real validado con `finfo`. En el escaneo con IA el archivo **no se guarda**: se lee del temporal de PHP y se descarta al terminar la petición.
 
 ## Headers de seguridad
 Configurados vía `.htaccess`:
@@ -36,8 +36,17 @@ Todos los CDNs usan `crossorigin="anonymous"` para carga segura:
 - Bootstrap Icons 1.11.3
 - Chart.js 4.4.1
 - Tom Select 2.3.1
-- PDF.js 4.8.69 (solo extracción local)
+- PDF.js 3.11.174 **local** en `vendor/pdfjs/` (sin CDN)
 - Google Fonts (Inter)
+
+## Escaneo de facturas con IA
+- **API key**: se guarda cifrada con **AES-256-GCM**; la clave de cifrado se deriva de `SECRET_KEY` con `hash_hkdf`. Nunca se envía al navegador: la UI solo muestra una máscara (`••••••••abcd`).
+- **Endpoint**: `compras/analizar_ia.php` exige sesión, CSRF y un límite de 30 análisis/hora por usuario. Valida MIME real (`finfo`), tamaño máximo (10 MB) y devuelve errores legibles sin trazas.
+- **Documentos**: la imagen o PDF **no se almacena** en el servidor. Se lee del temporal de PHP, se comprime/reencodea y se descarta.
+- **Terceros**: la imagen se envía a Ollama Cloud con la cuenta/API key del cliente. Se avisa en la interfaz de ajustes y en el panel de escaneo.
+- **Logs**: `ia_uso` guarda modelo, latencia, tokens y estado; nunca imagen, base64 ni respuesta cruda del modelo.
+- **Proveedor**: si la IA no identifica al proveedor, se abre el modal pre-rellenado; el usuario confirma antes de crearlo.
+- **Duplicados**: se avisa de posibles duplicados por proveedor + número (y respaldo por número + fecha + total) sin bloquear la revisión.
 
 ## Checklist antes de cada deploy
 - [ ] `config/database.php` **NO** está incluido en el repositorio.
@@ -47,6 +56,8 @@ Todos los CDNs usan `crossorigin="anonymous"` para carga segura:
 - [ ] HTTPS está configurado y activo.
 - [ ] Permisos: `755` para directorios, `644` para archivos, `600` para configuraciones.
 - [ ] No hay archivos `debug_*.php` o logs expuestos en producción.
+- [ ] La API key de IA está cifrada y no aparece en HTML, logs ni respuestas AJAX (solo máscara).
+- [ ] No hay documentos de escaneo almacenados en el servidor.
 - [ ] Los CDNs tienen atributo `crossorigin="anonymous"`.
 - [ ] El CSP del `.htaccess` incluye todos los dominios necesarios.
 

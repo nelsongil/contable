@@ -37,6 +37,9 @@ foreach ($facturas as $f) {
     <button class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#modalExportar">
       <i class="bi bi-file-earmark-arrow-down me-1"></i>Exportar CSV
     </button>
+    <a href="nueva.php?escanear=1" class="btn btn-sm btn-outline-success">
+      <i class="bi bi-camera me-1"></i>Escanear
+    </a>
     <a href="nueva.php" class="btn btn-gold btn-sm"><i class="bi bi-plus-lg me-1"></i>Registrar compra</a>
   </div>
 </div>
@@ -74,9 +77,20 @@ foreach ($facturas as $f) {
       <tbody>
         <?php foreach ($facturas as $f): ?>
         <tr>
-          <td class="fw-semibold"><?= e($f['numero']) ?></td>
+          <td class="fw-semibold">
+            <?= e($f['numero']) ?>
+            <?php if (($f['origen'] ?? 'manual') === 'ia'): ?>
+            <i class="bi bi-camera ms-1" title="Escaneada con IA" style="font-size:.75rem;color:var(--verde-a)"></i>
+            <?php elseif (($f['origen'] ?? 'manual') === 'pdf'): ?>
+            <i class="bi bi-file-earmark-pdf ms-1" title="Importada desde PDF" style="font-size:.75rem;color:var(--text-3)"></i>
+            <?php endif; ?>
+          </td>
           <td><?= date('d/m/Y', strtotime($f['fecha'])) ?></td>
-          <td><span class="badge-trim">T<?= $f['trimestre'] ?></span></td>
+          <td>
+            <span class="badge-trim" title="T<?= (int)$f['trimestre_efectivo'] ?>/<?= (int)$f['anio_fiscal_efectivo'] ?>">
+              T<?= (int)$f['trimestre_efectivo'] ?>
+            </span>
+          </td>
           <td class="text-truncate" style="max-width:140px"><?= e($f['proveedor_nombre']) ?></td>
           <td class="text-truncate text-muted small" style="max-width:160px"><?= e($f['descripcion']) ?></td>
           <td class="text-end"><?= money($f['base_imponible']) ?></td>

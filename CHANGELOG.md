@@ -4,6 +4,18 @@ Todos los cambios notables en este proyecto serán documentados en este archivo 
 
 ## [Unreleased]
 
+### Added
+- **Escaneo de facturas de compra con IA**: desde `compras/nueva.php` se puede hacer una foto con el móvil o subir un PDF/imagen. El documento se envía a Ollama Cloud, se extraen proveedor, NIF, número, fecha, base, IVA, IRPF, total y líneas, y el formulario se rellena para revisión antes de guardar. El documento no se almacena en el servidor.
+- **Líneas de facturas recibidas**: nueva tabla `facturas_recibidas_lineas` y editor de líneas en el formulario de compras (crear y editar).
+- **Ajustes de IA** (`ajustes/ia.php`, solo admin): URL de Ollama, modelo con visión, API key cifrada AES-256-GCM, prueba de conexión y recarga de modelos.
+- **Metadatos de origen**: columnas `origen`, `confianza` y `modelo_ia` en `facturas_recibidas` y tabla `ia_uso` para límite de peticiones (30/hora por usuario).
+- **Detección de duplicados** por proveedor + número (y respaldo por número + fecha + total) con aviso en la revisión.
+- **Aviso de trimestre al escanear**: si la factura no es del trimestre activo (según la fecha de hoy), se pregunta si mantenerla en su trimestre natural, asignarla al trimestre activo o elegir otro. Si el trimestre natural está cerrado, no se permite y se asigna al activo.
+- **Año fiscal efectivo** (`facturas_recibidas.anio_fiscal`): permite que una factura cuente en un trimestre de otro año (p. ej., T4 2026 → T1 2027). Todos los informes de compras (dashboard, libros, Modelos 115/130/303/347, exportación AEAT y CSV) usan el año fiscal y el trimestre efectivos.
+- **Selector de trimestre en facturas nuevas** ahora queda en "Automático" por defecto, para que el trimestre siga a la fecha; antes se preseleccionaba el trimestre actual y podía asignar mal una factura de otro trimestre.
+- **pdf.js local** en `vendor/pdfjs/` para convertir la primera página de un PDF a imagen en el navegador, sin depender de CDN.
+- Nueva migración idempotente `2026-12-09_ia_facturas.sql`.
+
 ### Fixed
 - **recuperar.php**: añadida auto-migración de la tabla `password_reset_tokens` y corrección de la columna `token` a `VARCHAR(255)` si estaba truncada a `VARCHAR(6)`. Envuelta la lógica de envío/reenvío en `try/catch` para evitar pantalla en blanco ante errores de BD. Lectura directa de `$_GET['action']` en el endpoint AJAX para evitar problemas con OPcache.
 

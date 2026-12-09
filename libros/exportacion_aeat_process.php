@@ -169,15 +169,17 @@ if ($tipo === 'expedidas') {
         'Importe retención IRPF',
     ], ';');
 
-    $where  = "WHERE YEAR(fr.fecha) = ?";
+    $where  = "WHERE COALESCE(fr.anio_fiscal, YEAR(fr.fecha)) = ?";
     $params = [$anio];
     if ($trimestre) {
-        $where  .= " AND fr.trimestre = ?";
+        $where  .= " AND COALESCE(fr.trimestre_manual, fr.trimestre) = ?";
         $params[] = $trimestre;
     }
 
     $stmt = $db->prepare(
-        "SELECT fr.id, fr.fecha, fr.trimestre,
+        "SELECT fr.id, fr.fecha,
+                COALESCE(fr.anio_fiscal, YEAR(fr.fecha)) AS anio_fiscal,
+                COALESCE(fr.trimestre_manual, fr.trimestre) AS trimestre_efectivo,
                 fr.proveedor_nif, fr.proveedor_nombre,
                 fr.base_imponible, fr.porcentaje_iva, fr.cuota_iva,
                 fr.pct_iva_deducible, fr.pct_irpf_deducible,
@@ -195,8 +197,8 @@ if ($tipo === 'expedidas') {
         $gasto_ded = round((float)$r['base_imponible'] * (float)$r['pct_irpf_deducible'] / 100, 2);
 
         fputcsv($out, [
-            date('Y', strtotime($r['fecha'])),
-            $r['trimestre'] . 'T',
+            (int)$r['anio_fiscal'],
+            $r['trimestre_efectivo'] . 'T',
             'F1',
             $r['concepto_gasto'],
             $r['id'],

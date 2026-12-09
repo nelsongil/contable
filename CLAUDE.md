@@ -272,6 +272,16 @@ CREATE TABLE password_reset_tokens (
 
 **Email**: Usa `mail()` nativo — requiere SMTP configurado en producción.
 
+### Escaneo de facturas de compra con IA (v2.1.x)
+
+- **UI**: panel "Escanear o importar factura" en `compras/nueva.php` (solo altas). Cámara con `<input capture="environment">`, compresión en canvas y render de PDF a imagen con `vendor/pdfjs/`.
+- **Endpoint**: `compras/analizar_ia.php` (sesión + CSRF; admin y colaboradores; límite de 30 análisis/hora).
+- **IA**: `includes/ia.php` → Ollama Cloud (`/api/chat`). Prompt para facturas de compra; normaliza importes/fechas/NIF, valida cuadres y calcula confianza.
+- **Ajustes**: `ajustes/ia.php` (solo admin). API key cifrada AES-256-GCM derivada de `SECRET_KEY`; nunca se envía al navegador.
+- **Revisión**: la IA solo rellena el formulario; el usuario guarda con el flujo normal. Las líneas se guardan en `facturas_recibidas_lineas`.
+- **Trimestre**: si la factura escaneada no es del trimestre activo (hoy), se pregunta: natural / activo / otro. Si el natural está cerrado o no disponible, solo se permite el activo u otro abierto. `facturas_recibidas.anio_fiscal` permite contar en un trimestre de otro año; los informes usan `COALESCE(anio_fiscal, YEAR(fecha))` y `COALESCE(trimestre_manual, trimestre)`.
+- **Privacidad**: no se almacena el documento; se lee del temporal y se descarta.
+
 ### Interceptador AJAX para Sesión
 
 `includes/footer.php` incluye un interceptor global de `fetch()` que detecta errores de sesión en respuestas JSON y redirige automáticamente a `/login.php?reason=timeout`.

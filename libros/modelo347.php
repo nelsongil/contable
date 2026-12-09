@@ -34,13 +34,13 @@ $stProveedores = $db->prepare(
     "SELECT p.nif,
             p.nombre,
             COALESCE(SUM(fr.total), 0) AS total_anual,
-            COALESCE(SUM(CASE WHEN fr.trimestre=1 THEN fr.total ELSE 0 END), 0) AS t1,
-            COALESCE(SUM(CASE WHEN fr.trimestre=2 THEN fr.total ELSE 0 END), 0) AS t2,
-            COALESCE(SUM(CASE WHEN fr.trimestre=3 THEN fr.total ELSE 0 END), 0) AS t3,
-            COALESCE(SUM(CASE WHEN fr.trimestre=4 THEN fr.total ELSE 0 END), 0) AS t4
+            COALESCE(SUM(CASE WHEN COALESCE(fr.trimestre_manual, fr.trimestre)=1 THEN fr.total ELSE 0 END), 0) AS t1,
+            COALESCE(SUM(CASE WHEN COALESCE(fr.trimestre_manual, fr.trimestre)=2 THEN fr.total ELSE 0 END), 0) AS t2,
+            COALESCE(SUM(CASE WHEN COALESCE(fr.trimestre_manual, fr.trimestre)=3 THEN fr.total ELSE 0 END), 0) AS t3,
+            COALESCE(SUM(CASE WHEN COALESCE(fr.trimestre_manual, fr.trimestre)=4 THEN fr.total ELSE 0 END), 0) AS t4
      FROM facturas_recibidas fr
      LEFT JOIN proveedores p ON p.id = fr.proveedor_id
-     WHERE YEAR(fr.fecha) = ?
+     WHERE COALESCE(fr.anio_fiscal, YEAR(fr.fecha)) = ?
      GROUP BY fr.proveedor_id, p.nombre, p.nif
      HAVING total_anual >= ?
      ORDER BY total_anual DESC"
