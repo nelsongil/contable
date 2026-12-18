@@ -21,7 +21,8 @@ $stClientes = $db->prepare(
             COALESCE(SUM(CASE WHEN fe.trimestre=3 THEN fe.total ELSE 0 END), 0) AS t3,
             COALESCE(SUM(CASE WHEN fe.trimestre=4 THEN fe.total ELSE 0 END), 0) AS t4
      FROM facturas_emitidas fe
-     WHERE YEAR(fe.fecha) = ? AND fe.estado != 'cancelada'
+     WHERE YEAR(fe.fecha) = ? AND fe.estado NOT IN ('borrador','cancelada')
+       AND COALESCE(fe.tipo_factura,'normal') <> 'proforma'
      GROUP BY fe.cliente_nif, fe.cliente_nombre
      HAVING total_anual >= ?
      ORDER BY total_anual DESC"

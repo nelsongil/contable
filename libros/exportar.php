@@ -26,7 +26,7 @@ if (get('download') === '1') {
     $db = getDB();
 
     // Construir condiciones según el período (params independientes por tabla)
-    $whereEmit  = ["fe.estado != 'cancelada'"];
+    $whereEmit  = ["fe.estado NOT IN ('borrador','cancelada')", "COALESCE(fe.tipo_factura,'normal') <> 'proforma'"];
     $whereRecib = ["1=1"];
     $paramsE    = [];
     $paramsR    = [];

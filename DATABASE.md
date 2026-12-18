@@ -27,12 +27,20 @@ Directorio de proveedores para el registro de compras/gastos.
 
 ### `facturas_emitidas` (Ventas)
 Cabecera de las facturas enviadas a clientes.
-- `numero`: Código de factura (Unique, ej: F20260001).
+- `numero`: Código de factura (Unique, ej: F20260001). **NULL mientras es borrador**; se asigna al emitir.
 - `cliente_id`: Relación con la tabla clientes.
 - `cliente_nombre`, `cliente_nif`: Copia de datos en el momento de emisión (histórico).
 - `base_imponible`, `cuota_iva`, `cuota_irpf`, `total`, `liquido`: Importes calculados.
-- `estado`: `borrador`, `emitida`, `pagada`, `cancelada`.
+- `estado`: `borrador` (por defecto), `emitida`, `pagada`, `cancelada`. Solo los borradores y las proformas no convertidas son editables o eliminables.
+- `emitida_en`: Fecha y hora exactas de la emisión (NULL mientras es borrador).
+- `tipo_factura`: `normal`, `rectificativa` o `proforma`.
+- `rectifica_a`: `id` de la factura original, solo en rectificativas.
+- `motivo_rectificacion`: Texto del motivo de la rectificación (máx. 300 caracteres).
+- `proforma_origen_id`: `id` de la proforma desde la que se creó esta factura (NULL si no procede).
 - `trimestre`: 1, 2, 3 o 4 (calculado según fecha).
+- `trimestre_manual`: Trimestre asignado manualmente (NULL = natural).
+
+> **Borradores, proformas y rectificativas.** Un borrador no consume número ni computa en libros, dashboards, exportaciones ni modelos fiscales. Una proforma es un documento no fiscal con serie propia (`P202600001`) que se puede convertir en un borrador de factura y se conserva como histórico. Una rectificativa se emite con su propio número por la **diferencia** respecto a la original (puede ser negativa); la original conserva su número y su periodo. Todas las consultas agregadas de ventas deben excluir `estado = 'borrador'` y `tipo_factura = 'proforma'`.
 
 ### `facturas_emitidas_lineas`
 Detalle de artículos o servicios en facturas emitidas.
@@ -61,6 +69,11 @@ Detalle de artículos o servicios en facturas recibidas.
 Control de secuencia anual para facturas emitidas.
 - `anio`: Año fiscal (PK).
 - `ultimo`: Último número correlativo utilizado.
+
+### `numeracion_proforma`
+Secuencia anual independiente para proformas (documentos no fiscales).
+- `anio`: Año fiscal (PK).
+- `ultimo`: Último número correlativo de proforma utilizado.
 
 ### `configuracion`
 Almacén clave-valor para ajustes en tiempo de ejecución.
@@ -121,6 +134,9 @@ El auto-updater ejecuta automáticamente todos los `.sql` de esa carpeta en el p
 
 Historial de migraciones aplicadas:
 - `2026-03-04_empleados.sql` — Tablas `empleados` y `retenciones_empleados` (v1.4)
+- `2026-12-18_facturas_borrador.sql` — `numero` nullable, `emitida_en`, estado por defecto `borrador`
+- `2026-12-18_facturas_rectificativas.sql` — `tipo_factura`, `rectifica_a`, `motivo_rectificacion`
+- `2026-12-18_facturas_proforma.sql` — tipo `proforma`, `proforma_origen_id` y tabla `numeracion_proforma`
 
 Formato recomendado para nuevas migraciones:
 ```sql

@@ -29,7 +29,8 @@ for ($t = 1; $t <= 4; $t++) {
     $stV = $db->prepare(
         "SELECT COALESCE(SUM(base_imponible), 0) ing, COALESCE(SUM(cuota_irpf), 0) ret
          FROM facturas_emitidas
-         WHERE YEAR(fecha) = ? AND trimestre = ? AND estado != 'cancelada'"
+         WHERE YEAR(fecha) = ? AND trimestre = ? AND estado NOT IN ('borrador','cancelada')
+           AND COALESCE(tipo_factura,'normal') <> 'proforma'"
     );
     $stV->execute([$anio, $t]);
     $v = $stV->fetch();

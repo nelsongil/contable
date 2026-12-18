@@ -4,6 +4,19 @@ Todos los cambios notables en este proyecto serán documentados en este archivo 
 
 ## [Unreleased]
 
+### Added
+- **Facturas rectificativas por diferencias**: desde una factura emitida o pagada se puede pulsar «Rectificar», corregir los datos y emitir una rectificativa. La original se conserva en su periodo y la rectificativa recoge la diferencia (positiva o negativa) en el trimestre de su fecha, por lo que funciona aunque la original ya esté presentada. El PDF identifica la factura original, el motivo y el detalle original / rectificación / corregido.
+- **Borradores de factura**: al crear una factura se puede elegir entre «Guardar borrador» y «Emitir factura». Un borrador no consume número de la serie, no cuenta en el dashboard, libros, exportaciones ni modelos fiscales y se puede editar o eliminar. Al emitir se asigna el número definitivo, se registra `emitida_en` y la factura queda bloqueada.
+- **Emisión controlada**: los borradores se emiten desde el formulario o desde la vista de la factura, con confirmación y registro en auditoría. La emisión revalida en ese momento que el trimestre no esté cerrado.
+- **Facturas proforma**: documento no fiscal para presentar una oferta o pedir un anticipo. Usa una serie propia (`P202600001`, prefijo configurable en Empresa y nº), su PDF va marcado como PROFORMA y no computa en dashboard, libros, exportaciones ni modelos. Desde la proforma se puede **convertir en factura**: se crea un borrador con los mismos datos y líneas, y la proforma se conserva como histórico vinculada a la factura resultante.
+- **Filtro de vista en el listado de facturas**: permite mostrar todo, solo facturas fiscales, solo borradores o solo proformas, con contadores y totales propios de cada vista. Al cambiar de año o trimestre se conserva la vista seleccionada.
+- Nuevas migraciones idempotentes `2026-12-18_facturas_borrador.sql`, `2026-12-18_facturas_rectificativas.sql` y `2026-12-18_facturas_proforma.sql`.
+
+### Changed
+- **Las facturas emitidas ya no son editables**: el formulario solo permite editar borradores. Para corregir una factura emitida se emite una rectificativa; la opción «Anular» conserva el número y deja de computarla en libros y modelos.
+- Los borradores y las proformas se excluyen de los totales del listado de facturas, del dashboard, del libro de ventas, de los resúmenes trimestrales (303/130), del modelo 347, de la exportación AEAT y de la exportación CSV.
+- La vista previa/PDF de un borrador lleva la marca de agua «BORRADOR» y aparece como «Sin numerar».
+
 ---
 
 ## [2.1.36] - 2026-12-09

@@ -13,7 +13,8 @@ $db = getDB();
 
 // KPIs anuales
 $ve = $db->prepare("SELECT COALESCE(SUM(base_imponible),0) base, COALESCE(SUM(cuota_iva),0) iva, COUNT(*) cnt
-                    FROM facturas_emitidas WHERE YEAR(fecha)=? AND estado!='cancelada'");
+                    FROM facturas_emitidas WHERE YEAR(fecha)=? AND estado NOT IN ('borrador','cancelada')
+                    AND COALESCE(tipo_factura,'normal') <> 'proforma'");
 $ve->execute([$anio]); $ventas = $ve->fetch();
 
 $co = $db->prepare("SELECT COALESCE(SUM(base_imponible),0) base, COALESCE(SUM(cuota_iva),0) iva, COUNT(*) cnt
@@ -22,13 +23,14 @@ $co->execute([$anio]); $compras = $co->fetch();
 
 // Pendiente de cobro
 $pc = $db->prepare("SELECT COUNT(*) cnt, COALESCE(SUM(total),0) total
-                    FROM facturas_emitidas WHERE estado='emitida'");
+                    FROM facturas_emitidas WHERE estado='emitida'
+                    AND COALESCE(tipo_factura,'normal') <> 'proforma'");
 $pc->execute(); $pendiente = $pc->fetch();
 
 // Datos para el gráfico mensual
 $mensualVentas  = array_fill(1, 12, 0);
 $mensualCompras = array_fill(1, 12, 0);
-$mv = $db->prepare("SELECT MONTH(fecha) m, SUM(base_imponible) base FROM facturas_emitidas WHERE YEAR(fecha)=? AND estado!='cancelada' GROUP BY MONTH(fecha)");
+$mv = $db->prepare("SELECT MONTH(fecha) m, SUM(base_imponible) base FROM facturas_emitidas WHERE YEAR(fecha)=? AND estado NOT IN ('borrador','cancelada') AND COALESCE(tipo_factura,'normal') <> 'proforma' GROUP BY MONTH(fecha)");
 $mv->execute([$anio]);
 while ($r = $mv->fetch()) $mensualVentas[(int)$r['m']] = (float)$r['base'];
 $mc = $db->prepare("SELECT CASE WHEN trimestre_manual IS NULL THEN MONTH(fecha) ELSE (trimestre_manual - 1) * 3 + 1 END AS m, SUM(base_imponible) base FROM facturas_recibidas WHERE COALESCE(anio_fiscal, YEAR(fecha))=? GROUP BY m");
@@ -48,7 +50,9 @@ for ($t = 1; $t <= 4; $t++) $trims[$t] = resumenTrimestral($anio, $t);
 
 // Últimas 5 facturas
 $ul = $db->query("SELECT id, numero, cliente_nombre, total, estado, fecha
-                  FROM facturas_emitidas ORDER BY fecha DESC, id DESC LIMIT 5");
+                  FROM facturas_emitidas WHERE estado <> 'borrador'
+                  AND COALESCE(tipo_factura,'normal') <> 'proforma'
+                  ORDER BY fecha DESC, id DESC LIMIT 5");
 $ultimas = $ul->fetchAll();
 ?>
 <style>

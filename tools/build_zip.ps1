@@ -1,12 +1,12 @@
 param()
-$src = 'C:\Users\Nelson\Documents\MEGAsync\desarrollo\contable'
+$src = Split-Path -Parent $PSScriptRoot
 $version = (Get-Content "$src\VERSION" -Raw).Trim()
 $out = "$src\contable_v$version.zip"
 
 if (Test-Path $out) { Remove-Item $out }
 
-$excludeDirs = @('.git', '.claude', 'tools', 'backups', '.well-known')
-$excludeRootMd = @('CLAUDE.md','AGENTS.md','CONVENTIONS.md','DATABASE.md','SECURITY.md','CHANGELOG.md','README.md')
+$excludeDirs = @('.git', '.claude', 'tools', 'backups', '.well-known', 'memory')
+$excludeRootMd = @('CLAUDE.md','CLAUDE.local.md','AGENTS.md','CONVENTIONS.md','DATABASE.md','SECURITY.md','CHANGELOG.md','README.md')
 
 $files = Get-ChildItem -Path $src -Recurse -File | Where-Object {
     $rel = $_.FullName.Substring($src.Length + 1)

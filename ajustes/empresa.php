@@ -21,12 +21,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     setConfig('empresa_irpf_def', post('empresa_irpf_def'));
 
     // Numeración
-    setConfig('factura_prefijo',  post('factura_prefijo'));
+    $prefFiscal   = post('factura_prefijo');
+    $prefProforma = trim(post('proforma_prefijo')) ?: 'P';
+    $avisoProforma = '';
+    if ($prefProforma === $prefFiscal) {
+        $prefProforma = $prefFiscal === 'P' ? 'PRO' : 'P';
+        $avisoProforma = " El prefijo de proforma se ha ajustado a {$prefProforma} para no coincidir con el de factura.";
+    }
+    setConfig('factura_prefijo',  $prefFiscal);
+    setConfig('proforma_prefijo', $prefProforma);
     setConfig('factura_usa_anio', post('factura_usa_anio'));
     setConfig('factura_digitos',  post('factura_digitos'));
     setConfig('factura_proximo',  post('factura_proximo'));
 
-    flash('Configuración de empresa guardada correctamente.');
+    flash('Configuración de empresa guardada correctamente.' . $avisoProforma);
     redirect('/ajustes/empresa.php');
 }
 
@@ -35,6 +43,7 @@ require_once __DIR__ . '/../includes/header.php';
 
 // Cargar valores actuales
 $pref   = getConfig('factura_prefijo', 'F');
+$prefProforma = getConfig('proforma_prefijo', 'P');
 $usaAnio= getConfig('factura_usa_anio', true);
 $dig    = (int)getConfig('factura_digitos', 5);
 $prox   = (int)getConfig('factura_proximo', 1);
@@ -143,6 +152,10 @@ $prox   = (int)getConfig('factura_proximo', 1);
                             <input type="text" name="factura_prefijo" id="prefInput" class="form-control" value="<?= e($pref) ?>">
                         </div>
                         <div class="col-md-6">
+                            <label class="form-label">Prefijo de proforma</label>
+                            <input type="text" name="proforma_prefijo" class="form-control" value="<?= e($prefProforma) ?>">
+                        </div>
+                        <div class="col-md-6">
                             <label class="form-label">Incluir Año</label>
                             <select name="factura_usa_anio" id="anioInput" class="form-select">
                                 <option value="true" <?= $usaAnio ? 'selected' : '' ?>>Sí (F2026...)</option>
@@ -159,6 +172,9 @@ $prox   = (int)getConfig('factura_proximo', 1);
                                 <option value="4" <?= $dig === 4 ? 'selected' : '' ?>>4 dígitos</option>
                                 <option value="5" <?= $dig === 5 ? 'selected' : '' ?>>5 dígitos</option>
                             </select>
+                        </div>
+                        <div class="col-12">
+                            <small class="text-muted">Las proformas usan su propia serie (ej. P202600001) y no computan en libros ni modelos.</small>
                         </div>
                     </div>
 

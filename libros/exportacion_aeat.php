@@ -20,7 +20,7 @@ $anios = $db->query(
 if (!$anios) $anios = [(int)date('Y')];
 
 // Contar facturas para el período seleccionado (informativo)
-$whereE  = "WHERE fe.estado NOT IN ('borrador','cancelada') AND YEAR(fe.fecha) = ?";
+$whereE  = "WHERE fe.estado NOT IN ('borrador','cancelada') AND COALESCE(fe.tipo_factura,'normal') <> 'proforma' AND YEAR(fe.fecha) = ?";
 $whereR  = "WHERE COALESCE(fr.anio_fiscal, YEAR(fr.fecha)) = ?";
 $paramsE = [$anio];
 $paramsR = [$anio];
@@ -78,7 +78,7 @@ require_once __DIR__ . '/../includes/header.php';
       </div>
       <div class="card-body p-4 d-flex flex-column">
         <p class="small text-muted mb-3">
-          Registro de ventas emitidas. Excluye borradores y facturas canceladas.
+          Registro de ventas emitidas. Excluye borradores y facturas canceladas; las rectificativas se exportan como <code>R1</code>.
         </p>
         <div class="d-flex align-items-center gap-3 mb-4">
           <span class="fs-3 fw-bold" style="color:var(--verde-a)"><?= $cntExp ?></span>

@@ -70,7 +70,11 @@ require_once includes/footer.php (cierra </body></html>)
 - El campo `trimestre` se calcula al guardar con la función PHP `trimestre(fecha)`
 - En `facturas_recibidas`, `trimestre_manual` indica el trimestre asignado (NULL = natural) y `anio_fiscal` el año efectivo (NULL = año de la fecha). **Los informes de compras deben usar `COALESCE(anio_fiscal, YEAR(fecha))` y `COALESCE(trimestre_manual, trimestre)`**, no el año/trimestre natural directamente.
 - `facturas_recibidas.origen` puede ser `manual`, `pdf` o `ia`; `confianza` y `modelo_ia` guardan metadatos del escaneo.
-- `facturas_emitidas.estado`: ENUM `borrador | emitida | pagada | cancelada`
+- `facturas_emitidas.estado`: ENUM `borrador | emitida | pagada | cancelada` (por defecto `borrador`)
+- `facturas_emitidas.numero` es **NULL mientras es borrador**; se asigna al emitir. Un borrador no computa en libros, modelos ni exportaciones: cualquier consulta agregada de ventas debe filtrar `estado <> 'borrador'`.
+- `facturas_emitidas.tipo_factura` (`normal | rectificativa | proforma`), `rectifica_a` (id de la original), `motivo_rectificacion` y `proforma_origen_id` describen las rectificativas por diferencias y las proformas. La original conserva su número y su periodo; la rectificativa lleva su propio número y el delta.
+- Una **proforma** es un documento no fiscal: usa la serie `numeracion_proforma` (prefijo configurable, por defecto `P202600001`), no computa en libros ni modelos y se convierte en un borrador normal. Al excluir documentos no fiscales hay que filtrar `estado <> 'borrador'` **y** `tipo_factura <> 'proforma'`.
+- Las facturas emitidas solo son editables mientras son borrador. Una factura emitida se corrige con una rectificativa o se anula (`cancelada`, conservando el número). Las proformas no convertidas también se pueden editar o eliminar.
 - Las facturas emitidas copian `cliente_nombre` y `cliente_nif` en el momento de creación (desnormalización intencional para histórico)
 - Los registros de clientes/proveedores nunca se borran físicamente — se desactivan (`activo=0`)
 
@@ -92,9 +96,16 @@ Ver `config/install.sql` para el DDL completo.
 | `siguienteNumeroFactura()` | Genera el siguiente `F{AÑO}{NNNN}` con UPDATE atómico en tabla `numeracion` vía `LAST_INSERT_ID(ultimo+1)` — sin race condition |
 | `getClientes()` / `getCliente(id)` | Leer clientes |
 | `getProveedores()` / `getProveedor(id)` | Leer proveedores |
-| `getFacturasEmitidas(anio, trim)` | Lista facturas con JOIN a clientes |
+| `getFacturasEmitidas(anio, trim, incluirBorradores=false)` | Lista facturas con JOIN a clientes. Por defecto excluye borradores; pasar `true` solo en el listado de facturas |
 | `getFacturaEmitida(id)` | Una factura con JOIN a clientes |
 | `getLineasFactura(facturaId)` | Líneas de una factura emitida |
+| `emitirFactura(id)` | Emite un borrador: revalida trimestre abierto, asigna número definitivo, marca `emitida_en` y audita. Con `FOR UPDATE` |
+| `eliminarBorrador(id)` | Borra físicamente un borrador y sus líneas (CASCADE). Solo si sigue siendo borrador |
+| `siguienteNumeroProforma()` | Genera el siguiente número de la serie de proformas (`P202600001`) con secuencia propia |
+| `convertirProformaEnBorrador(id)` | Copia una proforma a un borrador normal (datos y líneas) y la vincula con `proforma_origen_id` |
+| `getFacturaDeProforma(id)` | Factura creada desde una proforma, o `false` si aún no se convirtió |
+| `eliminarProforma(id)` | Borra una proforma no convertida y sus líneas |
+| `getRectificativasDe(facturaId)` | Rectificativas que corrigen una factura, en orden cronológico |
 | `getFacturasRecibidas(anio, trim)` | Lista compras con JOIN a proveedores. Filtra por año fiscal y trimestre efectivos |
 | `getLineasFacturaRecibida(facturaId)` | Líneas de una factura recibida |
 | `guardarLineasFacturaRecibida(facturaId, lineas)` | Reemplaza las líneas de una factura recibida |
@@ -301,7 +312,7 @@ Genera los Libros Registro de Facturas Expedidas y Recibidas en formato CSV seg�
 
 | Campo | Valor actual | Cuándo cambiar |
 |---|---|---|
-| `tipo_factura` | Hardcodeado `F1` | Cuando se implementen facturas rectificativas — añadir columna a `facturas_emitidas` y `facturas_recibidas` |
+| `tipo_factura` | `F1` para normales y `R1` para rectificativas (`facturas_emitidas.tipo_factura`) | Si se necesitan otros códigos AEAT de rectificación (R2-R5) |
 | `concepto_ingreso` | Hardcodeado `I01` | Si se necesita soportar regímenes distintos a estimación directa IRPF |
 | Nº recepción recibidas | `id` de la tabla | Correlativo único, cumple requisito AEAT; no requiere cambio |
 

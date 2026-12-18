@@ -110,7 +110,7 @@ if ($tipo === 'expedidas') {
         'Importe retención IRPF',
     ], ';');
 
-    $where  = "WHERE fe.estado NOT IN ('borrador', 'cancelada') AND YEAR(fe.fecha) = ?";
+    $where  = "WHERE fe.estado NOT IN ('borrador', 'cancelada') AND COALESCE(fe.tipo_factura,'normal') <> 'proforma' AND YEAR(fe.fecha) = ?";
     $params = [$anio];
     if ($trimestre) {
         $where  .= " AND fe.trimestre = ?";
@@ -118,7 +118,7 @@ if ($tipo === 'expedidas') {
     }
 
     $stmt = $db->prepare(
-        "SELECT fe.fecha, fe.trimestre, fe.numero,
+        "SELECT fe.fecha, fe.trimestre, fe.numero, fe.tipo_factura,
                 fe.cliente_nif, fe.cliente_nombre,
                 fe.total, fe.base_imponible, fe.porcentaje_iva, fe.cuota_iva,
                 fe.porcentaje_irpf, fe.cuota_irpf
@@ -132,7 +132,7 @@ if ($tipo === 'expedidas') {
         fputcsv($out, [
             date('Y', strtotime($r['fecha'])),
             $r['trimestre'] . 'T',
-            'F1',
+            ($r['tipo_factura'] ?? 'normal') === 'rectificativa' ? 'R1' : 'F1',
             'I01',
             csvFecha($r['fecha']),
             csvSerie($r['numero']),

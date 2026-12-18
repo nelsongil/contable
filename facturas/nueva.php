@@ -5,14 +5,25 @@ require_once __DIR__ . '/../includes/auth.php';
 
 $id        = (int)get('id');
 $factura   = $id ? getFacturaEmitida($id) : null;
+if ($id && !$factura) {
+    flash('La factura no existe.', 'error');
+    redirect('/facturas/');
+}
 $lineas    = $id ? getLineasFactura($id) : [];
-$clientes  = getClientes();
+$clientes  = $id ? getClientes(false) : getClientes();   // al editar, incluir inactivos
 
 $isEdit    = (bool)$id;
+$esProformaEdit = $isEdit && ($factura['tipo_factura'] ?? 'normal') === 'proforma';
 
-// ── Bloquear edición de facturas pagadas o canceladas ─────
-if ($isEdit && in_array($factura['estado'] ?? '', ['pagada', 'cancelada'])) {
-    flash('No se puede editar una factura ' . $factura['estado'] . '.', 'error');
+// ── Solo borradores y proformas no convertidas son editables ─────
+// Una factura emitida está cerrada: para corregirla hay que emitir
+// una rectificativa, no modificar el registro original.
+if ($isEdit && !$esProformaEdit && $factura['estado'] !== 'borrador') {
+    flash('Una factura emitida no se puede modificar. Para corregirla, emite una factura rectificativa.', 'error');
+    redirect('/facturas/ver.php?id=' . $id);
+}
+if ($esProformaEdit && getFacturaDeProforma($id)) {
+    flash('La proforma ya se convirtió en factura y no se puede modificar.', 'error');
     redirect('/facturas/ver.php?id=' . $id);
 }
 
@@ -20,6 +31,10 @@ if ($isEdit && in_array($factura['estado'] ?? '', ['pagada', 'cancelada'])) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrfVerify();
     $db          = getDB();
+    $accion      = post('accion', $esProformaEdit ? 'proforma' : 'guardar'); // guardar | emitir | proforma
+    if ($esProformaEdit) $accion = 'proforma';   // una proforma nunca se emite como factura
+    $emitir      = $accion === 'emitir';
+    $esProforma  = $accion === 'proforma';
     $clienteId   = (int)post('cliente_id');
     $cliente     = $clienteId ? getCliente($clienteId) : null;
     $fecha       = post('fecha') ?: date('Y-m-d');
@@ -27,8 +42,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $pct_iva     = (float)post('pct_iva', 21);
     $pct_irpf    = (float)post('pct_irpf', 0);
     $notas       = post('notas');
-    $estado      = post('estado', 'emitida');
     $trimManual  = post('trimestre_manual') === '' ? null : (int)post('trimestre_manual');
+    $clienteNombre = (string)($cliente['nombre'] ?? '');
+    if ($clienteNombre === '') $clienteNombre = trim((string)post('cliente_nombre'));
 
     // Líneas
     $cantidades   = $_POST['cantidad']    ?? [];
@@ -54,34 +70,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $trimNatural = trimestre($fecha);
     $trim        = $trimManual ?? $trimNatural;
 
-    // Calcular año fiscal: si el trimestre manual difiere del natural,
-    // ajustar el año (ej: fecha Ene 2026 (T1) -> mover a T4/2025)
+    // El periodo fiscal de una factura emitida es el año de su fecha y el
+    // trimestre efectivo (manual o natural). Los informes de ventas usan
+    // YEAR(fecha) + COALESCE(trimestre_manual, trimestre), así que la
+    // validación del trimestre cerrado debe usar exactamente lo mismo.
     $anioFiscal = (int)date('Y', strtotime($fecha));
-    if ($trimManual !== null && $trimManual !== $trimNatural) {
-        if ($trimManual < $trimNatural) {
-            // Mover al trimestre anterior -> año anterior
-            $anioFiscal--;
-        } elseif ($trimManual > $trimNatural) {
-            // Mover al trimestre siguiente -> año siguiente
-            $anioFiscal++;
+
+    // ── Validaciones ──────────────────────────────────────
+    // Un borrador se puede guardar incompleto: no es una factura y no
+    // computa en libros ni modelos. Al emitir o guardar una proforma se
+    // exige que el documento sea presentable.
+    if ($isEdit && !$esProformaEdit && $esProforma) {
+        $error = 'Un borrador no se puede convertir en proforma. Crea una proforma nueva.';
+    } elseif (($emitir || $esProforma) && !$lineasValidas) {
+        $error = $esProforma
+            ? 'Añade al menos una línea antes de guardar la proforma.'
+            : 'Añade al menos una línea antes de emitir la factura.';
+    } elseif (($emitir || $esProforma) && $clienteNombre === '') {
+        $error = $esProforma
+            ? 'Indica el cliente antes de guardar la proforma.'
+            : 'Indica el cliente antes de emitir la factura.';
+    } elseif ($emitir) {
+        // Una proforma es un documento no fiscal: no se bloquea por un
+        // trimestre cerrado. La factura resultante sí se validará al emitir.
+        $valTrimestre = validarTrimestreEditable($anioFiscal, $trim);
+        if (!$valTrimestre['ok']) {
+            $error = $valTrimestre['error'];
         }
     }
 
-    // Validar trimestre cerrado
-    $valTrimestre = validarTrimestreEditable($anioFiscal, $trim);
-    if (!$valTrimestre['ok']) {
-        $error = $valTrimestre['error'];
-    }
-
-    if (!$lineasValidas) {
-        $error = 'Añade al menos una línea de factura.';
-    } elseif (isset($valTrimestre) && !$valTrimestre['ok']) {
-        // Error ya establecido por trimestre cerrado
-    } else {
+    if (empty($error)) {
+        $estadoFinal = ($emitir || $esProforma) ? 'emitida' : 'borrador';
+        $tipoFactura = $esProforma ? 'proforma' : 'normal';
+        $emitidaEn   = ($emitir || $esProforma)
+            ? ($esProformaEdit ? ($factura['emitida_en'] ?? date('Y-m-d H:i:s')) : date('Y-m-d H:i:s'))
+            : null;
+        // Al editar una proforma se conserva su número; al emitir una
+        // factura se asigna más abajo, con la fila bloqueada.
+        $numero      = $esProformaEdit ? $factura['numero'] : null;
         try {
             $db->beginTransaction();
 
             if ($isEdit) {
+                // Bloquear la fila y comprobar que sigue en el estado esperado
+                $stLock = $db->prepare("SELECT estado, tipo_factura FROM facturas_emitidas WHERE id=? FOR UPDATE");
+                $stLock->execute([$id]);
+                $lock = $stLock->fetch();
+                $lockProforma = $lock && ($lock['tipo_factura'] ?? 'normal') === 'proforma';
+                $lockEstado   = $lock ? $lock['estado'] : null;
+                if (!$lock || $lockProforma !== $esProforma
+                    || $lockEstado !== ($esProforma ? 'emitida' : 'borrador')) {
+                    throw new RuntimeException($esProforma
+                        ? 'La proforma ya no está disponible.'
+                        : 'La factura ya no es un borrador.');
+                }
+
                 // Capturar estado anterior para audit trail
                 $antes = [
                     'base_imponible' => $factura['base_imponible'],
@@ -89,33 +132,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'cuota_irpf'     => $factura['cuota_irpf'],
                     'total'          => $factura['total'],
                     'estado'         => $factura['estado'],
+                    'tipo_factura'   => $factura['tipo_factura'] ?? 'normal',
                     'fecha'          => $factura['fecha'],
                     'trimestre_manual' => $factura['trimestre_manual'] ?? null,
                 ];
+                if ($emitir) $numero = siguienteNumeroFactura();
                 $db->prepare("UPDATE facturas_emitidas SET fecha=?,fecha_vencimiento=?,cliente_id=?,
                               cliente_nombre=?,cliente_nif=?,base_imponible=?,porcentaje_iva=?,cuota_iva=?,
-                              porcentaje_irpf=?,cuota_irpf=?,total=?,liquido=?,notas=?,estado=?,
-                              trimestre=?,trimestre_manual=?
+                              porcentaje_irpf=?,cuota_irpf=?,total=?,liquido=?,notas=?,estado=?,numero=?,
+                              emitida_en=?,tipo_factura=?,trimestre=?,trimestre_manual=?
                               WHERE id=?")
                    ->execute([$fecha, $vencimiento ?: null, $clienteId ?: null,
-                              $cliente['nombre'] ?? post('cliente_nombre'),
+                              $clienteNombre,
                               $cliente['nif'] ?? '',
                               $base, $pct_iva, $cuota_iva, $pct_irpf, $cuota_irpf,
-                              $total, $liquido, $notas, $estado, $trimNatural, $trimManual, $id]);
+                              $total, $liquido, $notas, $estadoFinal, $numero, $emitidaEn,
+                              $tipoFactura, $trimNatural, $trimManual, $id]);
                 $db->prepare("DELETE FROM facturas_emitidas_lineas WHERE factura_id=?")->execute([$id]);
                 $fid = $id;
             } else {
-                $numero = siguienteNumeroFactura();
+                if ($emitir)      $numero = siguienteNumeroFactura();
+                elseif ($esProforma) $numero = siguienteNumeroProforma();
                 $db->prepare("INSERT INTO facturas_emitidas
                               (numero,fecha,fecha_vencimiento,cliente_id,cliente_nombre,cliente_nif,
                                base_imponible,porcentaje_iva,cuota_iva,porcentaje_irpf,cuota_irpf,
-                               total,liquido,notas,estado,trimestre,trimestre_manual)
-                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+                               total,liquido,notas,estado,emitida_en,tipo_factura,trimestre,trimestre_manual)
+                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
                    ->execute([$numero, $fecha, $vencimiento ?: null, $clienteId ?: null,
-                              $cliente['nombre'] ?? post('cliente_nombre'),
+                              $clienteNombre,
                               $cliente['nif'] ?? '',
                               $base, $pct_iva, $cuota_iva, $pct_irpf, $cuota_irpf,
-                              $total, $liquido, $notas, $estado, $trimNatural, $trimManual]);
+                              $total, $liquido, $notas, $estadoFinal, $emitidaEn,
+                              $tipoFactura, $trimNatural, $trimManual]);
                 $fid = (int)$db->lastInsertId();
             }
             foreach ($lineasValidas as [$ord, $cant, $desc, $precio, $ltotal]) {
@@ -132,17 +180,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'cuota_iva'      => $cuota_iva,
                 'cuota_irpf'     => $cuota_irpf,
                 'total'          => $total,
-                'estado'         => $estado,
+                'estado'         => $estadoFinal,
+                'tipo_factura'   => $tipoFactura,
+                'numero'         => $numero,
                 'fecha'          => $fecha,
             ];
-            if ($isEdit) {
-                auditLog('facturas_emitidas', $fid, 'editar', $antes, $despues);
-            } else {
-                auditLog('facturas_emitidas', $fid, 'crear', null, array_merge(['numero' => $numero], $despues));
-            }
+            $accionAudit = $esProforma
+                ? ($isEdit ? 'editar_proforma' : 'crear_proforma')
+                : ($isEdit ? ($emitir ? 'emitir' : 'editar') : 'crear');
+            auditLog('facturas_emitidas', $fid, $accionAudit, $isEdit ? $antes : null, $despues);
 
-            flash($isEdit ? 'Factura actualizada.' : "Factura creada correctamente.");
+            if ($esProforma) {
+                flash($isEdit
+                    ? "Proforma {$numero} actualizada."
+                    : "Proforma {$numero} guardada. Puedes convertirla en factura cuando quieras.");
+            } elseif ($emitir) {
+                flash("Factura {$numero} emitida correctamente. Ya no se puede modificar.");
+            } elseif ($isEdit) {
+                flash('Borrador actualizado.');
+            } else {
+                flash('Borrador guardado.');
+            }
             redirect('/facturas/ver.php?id=' . $fid);
+        } catch (RuntimeException $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            $error = $e->getMessage();
         } catch (PDOException $e) {
             if ($db->inTransaction()) $db->rollBack();
             error_log("Error factura: " . $e->getMessage() . " | Code: " . $e->getCode());
@@ -155,9 +217,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// ── Preview del próximo número (solo en creación) ─────────
+// ── Preview del próximo número ────────────────────────────
+// Informativos: el número solo se asigna al emitir. El borrador
+// no consume número de la serie.
 $previewNumero = null;
-if (!$isEdit) {
+{
     $pref    = getConfig('factura_prefijo', 'F');
     $usaAnio = getConfig('factura_usa_anio', true);
     $digitos = (int)getConfig('factura_digitos', 5);
@@ -170,6 +234,26 @@ if (!$isEdit) {
     $stmtPrev->execute([strlen($pref . $anioStr) + 1, $patron]);
     $proximo = (int)$stmtPrev->fetchColumn();
     $previewNumero = $pref . $anioStr . str_pad($proximo, $digitos, '0', STR_PAD_LEFT);
+}
+
+// Preview del próximo número de proforma (serie independiente).
+$previewProforma = null;
+if (!$isEdit) {
+    try {
+        $prefP   = getConfig('proforma_prefijo', 'P');
+        if ($prefP === '') $prefP = 'P';
+        $patronP = $prefP . $anioStr . '%';
+        $stmtPrevP = getDB()->prepare(
+            "SELECT COALESCE(MAX(CAST(SUBSTRING(numero, ?) AS UNSIGNED)), 0) + 1
+             FROM facturas_emitidas WHERE tipo_factura='proforma' AND numero LIKE ?"
+        );
+        $stmtPrevP->execute([strlen($prefP . $anioStr) + 1, $patronP]);
+        $proximoP = (int)$stmtPrevP->fetchColumn();
+        $previewProforma = $prefP . $anioStr . str_pad($proximoP, $digitos, '0', STR_PAD_LEFT);
+    } catch (PDOException) {
+        // Migración de proformas aún no aplicada: no se muestra el preview.
+        $previewProforma = null;
+    }
 }
 
 // ── Obtener trimestres cerrados para validación JS ─────────
@@ -185,7 +269,9 @@ try {
 }
 $trimestresCerradosJson = json_encode($trimestresCerrados);
 
-$pageTitle = $isEdit ? 'Editar factura ' . ($factura['numero'] ?? '') : 'Nueva factura';
+$pageTitle = $esProformaEdit
+    ? 'Editar proforma ' . $factura['numero']
+    : ($isEdit ? 'Editar borrador #' . $id : 'Nueva factura o proforma');
 require_once __DIR__ . '/../includes/header.php';
 
 $defaultFecha = $isEdit ? ($factura['fecha'] ?? date('Y-m-d')) : date('Y-m-d');
@@ -195,10 +281,20 @@ $defaultVenc  = $isEdit ? ($factura['fecha_vencimiento'] ?? '') : date('Y-m-d', 
 <div class="topbar">
   <div>
     <h1><i class="bi bi-receipt me-2"></i><?= $pageTitle ?></h1>
-    <?php if ($previewNumero): ?>
+    <?php if ($esProformaEdit): ?>
     <p class="mb-0 mt-1" style="font-size:.78rem;color:#6b7280;">
-      Se creará con el número
+      Documento no fiscal · número
+      <strong style="color:var(--verde-a);font-family:monospace;font-size:.85rem;"><?= e($factura['numero']) ?></strong>
+      · no computa en libros ni modelos
+    </p>
+    <?php elseif ($previewNumero): ?>
+    <p class="mb-0 mt-1" style="font-size:.78rem;color:#6b7280;">
+      Al emitir se le asignará el número
       <strong style="color:var(--verde-a);font-family:monospace;font-size:.85rem;"><?= e($previewNumero) ?></strong>
+      · el borrador no consume número
+      <?php if (!$isEdit && $previewProforma): ?>
+      · Proforma: <strong style="font-family:monospace;font-size:.85rem;"><?= e($previewProforma) ?></strong>
+      <?php endif; ?>
     </p>
     <?php endif; ?>
   </div>
@@ -249,9 +345,10 @@ $defaultVenc  = $isEdit ? ($factura['fecha_vencimiento'] ?? '') : date('Y-m-d', 
             <input type="text" class="form-control" id="clienteDir" readonly value="">
           </div>
           <!-- Fallback nombre libre si no está en BD -->
-          <div class="col-12" id="clienteLibreRow" style="display:none">
+          <div class="col-12" id="clienteLibreRow" style="<?= ($isEdit && !($factura['cliente_id'] ?? 0)) ? '' : 'display:none' ?>">
             <label class="form-label">Nombre (si no está en la lista)</label>
-            <input type="text" name="cliente_nombre" class="form-control" placeholder="Nombre del cliente">
+            <input type="text" name="cliente_nombre" class="form-control" placeholder="Nombre del cliente"
+                   value="<?= e($factura['cliente_nombre'] ?? '') ?>">
           </div>
         </div>
       </div>
@@ -294,15 +391,10 @@ $defaultVenc  = $isEdit ? ($factura['fecha_vencimiento'] ?? '') : date('Y-m-d', 
 
                 // Determinar trimestre y año a seleccionar
                 if ($isEdit && $factura['trimestre_manual']) {
-                    $trimActual = $factura['trimestre_manual'];
-                    // Calcular el año fiscal basado en la diferencia entre trimestre natural y manual
-                    $trimNaturalFecha = trimestre($factura['fecha']);
+                    $trimActual = (int)$factura['trimestre_manual'];
+                    // El trimestre manual pertenece al año de la fecha: es el
+                    // periodo que usan los informes de ventas (YEAR(fecha)).
                     $anioActualTrim = $anioFecha;
-                    if ($factura['trimestre_manual'] < $trimNaturalFecha) {
-                        $anioActualTrim--;
-                    } elseif ($factura['trimestre_manual'] > $trimNaturalFecha) {
-                        $anioActualTrim++;
-                    }
                 } else {
                     $trimActual = $trimNatural;
                     $anioActualTrim = $anioFecha;
@@ -368,11 +460,17 @@ $defaultVenc  = $isEdit ? ($factura['fecha_vencimiento'] ?? '') : date('Y-m-d', 
           <?php if ($isEdit): ?>
           <div class="col-12">
             <label class="form-label">Estado</label>
-            <select name="estado" class="form-select">
-              <?php foreach (['borrador','emitida','pagada','cancelada'] as $est): ?>
-              <option value="<?= $est ?>" <?= ($factura['estado'] ?? 'emitida') === $est ? 'selected' : '' ?>><?= ucfirst($est) ?></option>
-              <?php endforeach; ?>
-            </select>
+            <?php if ($esProformaEdit): ?>
+            <div class="form-control bg-light d-flex align-items-center gap-2">
+              <span class="badge bg-info text-dark">Proforma</span>
+              <small class="text-muted">Documento no fiscal. Se puede convertir en factura desde su ficha.</small>
+            </div>
+            <?php else: ?>
+            <div class="form-control bg-light d-flex align-items-center gap-2">
+              <span class="badge bg-secondary">Borrador</span>
+              <small class="text-muted">Se convertirá en factura al emitirla.</small>
+            </div>
+            <?php endif; ?>
           </div>
           <?php endif; ?>
         </div>
@@ -393,7 +491,7 @@ $defaultVenc  = $isEdit ? ($factura['fecha_vencimiento'] ?? '') : date('Y-m-d', 
         <table class="table lineas-table mb-0" id="tablaLineas">
           <thead>
             <tr>
-              <th style="width:80px">Cant.</th>
+              <th style="width:90px">Cant.</th>
               <th>Descripción / Concepto</th>
               <th style="width:130px" class="text-end">Precio unit.</th>
               <th style="width:120px" class="text-end">Total</th>
@@ -409,7 +507,7 @@ $defaultVenc  = $isEdit ? ($factura['fecha_vencimiento'] ?? '') : date('Y-m-d', 
             ];
             foreach ($lineasInit as $i => $l): ?>
             <tr class="linea-row">
-              <td><input type="number" name="cantidad[]" class="linea-cant" value="<?= e($l['cantidad']) ?>" step="0.001" placeholder="1"></td>
+              <td><input type="number" name="cantidad[]" class="linea-cant" value="<?= e(rtrim(rtrim(number_format((float)$l['cantidad'], 3, '.', ''), '0'), '.')) ?>" step="0.001" placeholder="1"></td>
               <td><input type="text"   name="descripcion[]" class="linea-desc" value="<?= e($l['descripcion']) ?>" placeholder="Descripción del servicio o producto"></td>
               <td><input type="number" name="precio[]" class="linea-precio text-end" value="<?= $l['precio'] ? moneyInput($l['precio']) : '' ?>" step="0.0001" placeholder="0.00"></td>
               <td class="text-end fw-semibold linea-total"><?= $l['total'] ? money($l['total']) : '—' ?></td>
@@ -422,8 +520,8 @@ $defaultVenc  = $isEdit ? ($factura['fecha_vencimiento'] ?? '') : date('Y-m-d', 
       <!-- Totales -->
       <div class="card-footer bg-white">
         <div class="row justify-content-end">
-          <div class="col-md-4">
-            <table class="table table-sm mb-0 text-end">
+          <div class="col-12 col-md-7">
+            <table class="table table-sm mb-0 text-end" style="white-space:nowrap">
               <tr><td class="text-muted">Base imponible</td><td class="fw-semibold" id="resBase">0,00 €</td></tr>
               <tr><td class="text-muted" id="labelIva">IVA (21%)</td><td id="resIva">0,00 €</td></tr>
               <tr class="fw-bold fs-5"><td>TOTAL</td><td id="resTotal">0,00 €</td></tr>
@@ -445,12 +543,41 @@ $defaultVenc  = $isEdit ? ($factura['fecha_vencimiento'] ?? '') : date('Y-m-d', 
   </div>
 
   <div class="col-12 pb-4">
-    <button type="submit" class="btn btn-gold px-5" id="btnSubmit">
-      <span class="spinner-border spinner-border-sm d-none me-1" id="submitSpinner"></span>
-      <i class="bi bi-check-lg me-1" id="submitIcon"></i>
-      <span id="submitText"><?= $isEdit ? 'Guardar cambios' : 'Crear factura' ?></span>
-    </button>
-    <a href="/facturas/" class="btn btn-outline-secondary ms-2">Cancelar</a>
+    <div class="d-flex flex-wrap align-items-center gap-2">
+      <?php if ($esProformaEdit): ?>
+      <button type="submit" name="accion" value="proforma" class="btn btn-gold px-4" id="btnProforma">
+        <span class="spinner-border spinner-border-sm d-none me-1" id="spinnerProforma"></span>
+        <i class="bi bi-file-earmark-text me-1"></i>Guardar proforma
+      </button>
+      <?php else: ?>
+      <button type="submit" name="accion" value="guardar" class="btn btn-outline-secondary px-4" id="btnGuardar">
+        <span class="spinner-border spinner-border-sm d-none me-1" id="spinnerGuardar"></span>
+        <i class="bi bi-save me-1"></i>Guardar borrador
+      </button>
+      <?php if (!$isEdit): ?>
+      <button type="submit" name="accion" value="proforma" class="btn btn-outline-info px-4" id="btnProforma">
+        <span class="spinner-border spinner-border-sm d-none me-1" id="spinnerProforma"></span>
+        <i class="bi bi-file-earmark-text me-1"></i>Guardar proforma
+      </button>
+      <?php endif; ?>
+      <button type="submit" name="accion" value="emitir" class="btn btn-gold px-4" id="btnEmitir">
+        <span class="spinner-border spinner-border-sm d-none me-1" id="spinnerEmitir"></span>
+        <i class="bi bi-check-circle me-1"></i>Emitir factura
+      </button>
+      <?php endif; ?>
+      <a href="<?= $isEdit ? '/facturas/ver.php?id=' . $id : '/facturas/' ?>" class="btn btn-outline-secondary ms-2">Cancelar</a>
+    </div>
+    <div class="form-text mt-2">
+      <?php if ($esProformaEdit): ?>
+        La proforma es un documento no fiscal: no consume número de factura ni cuenta en libros ni modelos.
+      <?php else: ?>
+        El borrador no consume número y no cuenta en libros ni modelos.
+        Al emitir se asigna el número definitivo y la factura deja de ser editable.
+        <?php if (!$isEdit): ?>
+        La proforma usa una serie propia y tampoco cuenta a efectos fiscales.
+        <?php endif; ?>
+      <?php endif; ?>
+    </div>
   </div>
 
 </div><!-- /row -->
@@ -775,17 +902,46 @@ document.addEventListener('DOMContentLoaded', function() {
 
     recalc();
 
-    // ── Spinner en submit ────────────────────────────────
-    document.getElementById('formFactura').addEventListener('submit', function() {
-        const btn = document.getElementById('btnSubmit');
-        const spinner = document.getElementById('submitSpinner');
-        const icon = document.getElementById('submitIcon');
-        const text = document.getElementById('submitText');
-        
-        btn.disabled = true;
-        spinner.classList.remove('d-none');
-        icon.classList.add('d-none');
-        text.textContent = 'Guardando...';
+    // ── Spinner y confirmación en submit ─────────────────
+    document.getElementById('formFactura').addEventListener('submit', function(e) {
+        const accion = (e.submitter && e.submitter.value) || 'guardar';
+        const emitir = accion === 'emitir';
+
+        if (emitir) {
+            const ok = confirm(
+                '¿Emitir la factura?\n\n' +
+                'Se le asignará el número definitivo y ya no podrá modificarse. ' +
+                'Para corregirla tendrás que emitir una factura rectificativa.'
+            );
+            if (!ok) {
+                e.preventDefault();
+                return;
+            }
+        }
+
+        // Guardar la acción en un campo oculto: un botón deshabilitado no
+        // envía su name/value, así que sin esto se perdería la acción.
+        const form = e.target;
+        let accionInput = form.querySelector('input[type="hidden"][name="accion"]');
+        if (!accionInput) {
+            accionInput = document.createElement('input');
+            accionInput.type = 'hidden';
+            accionInput.name = 'accion';
+            form.appendChild(accionInput);
+        }
+        accionInput.value = accion;
+
+        const spinnerId = emitir
+            ? 'spinnerEmitir'
+            : (accion === 'proforma' ? 'spinnerProforma' : 'spinnerGuardar');
+        const spinner = document.getElementById(spinnerId);
+
+        // Deshabilitar los botones disponibles para evitar un doble envío
+        ['btnGuardar', 'btnProforma', 'btnEmitir'].forEach(function (id) {
+            const b = document.getElementById(id);
+            if (b) b.disabled = true;
+        });
+        if (spinner) spinner.classList.remove('d-none');
     });
 });
 </script>

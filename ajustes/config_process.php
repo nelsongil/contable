@@ -36,6 +36,7 @@ switch ($action) {
             ],
             'numeracion' => [
                 'factura_prefijo'  => getConfig('factura_prefijo'),
+                'proforma_prefijo' => getConfig('proforma_prefijo'),
                 'factura_usa_anio' => getConfig('factura_usa_anio'),
                 'factura_digitos'  => getConfig('factura_digitos'),
                 'factura_proximo'  => getConfig('factura_proximo'),

@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS proveedores (
 -- ─── Facturas emitidas (ventas) ─────────────────────────────
 CREATE TABLE IF NOT EXISTS facturas_emitidas (
     id              INT AUTO_INCREMENT PRIMARY KEY,
-    numero          VARCHAR(20) NOT NULL UNIQUE,
+    numero          VARCHAR(20) NULL UNIQUE,   -- NULL mientras es borrador
     fecha           DATE NOT NULL,
     fecha_vencimiento DATE,
     cliente_id      INT,
@@ -55,7 +55,13 @@ CREATE TABLE IF NOT EXISTS facturas_emitidas (
     total           DECIMAL(12,2) DEFAULT 0.00,
     liquido         DECIMAL(12,2) DEFAULT 0.00,
     notas           TEXT,
-    estado          ENUM('borrador','emitida','pagada','cancelada') DEFAULT 'emitida',
+    estado          ENUM('borrador','emitida','pagada','cancelada') DEFAULT 'borrador',
+    emitida_en      DATETIME NULL,
+    tipo_factura    ENUM('normal','rectificativa','proforma') NOT NULL DEFAULT 'normal',
+    rectifica_a     INT NULL,               -- id de la factura original
+    motivo_rectificacion VARCHAR(300) NULL,
+    proforma_origen_id INT NULL,            -- factura creada desde esta proforma
+    INDEX idx_proforma_origen (proforma_origen_id),
     trimestre       TINYINT(1),
     trimestre_manual TINYINT(1) DEFAULT NULL,
     creado_en       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -126,6 +132,15 @@ CREATE TABLE IF NOT EXISTS numeracion (
 
 -- Insertar año actual
 INSERT IGNORE INTO numeracion (anio, ultimo) VALUES (YEAR(CURDATE()), 0);
+
+-- ─── Secuencia de numeración de proformas (serie no fiscal) ──
+CREATE TABLE IF NOT EXISTS numeracion_proforma (
+    anio        INT NOT NULL,
+    ultimo      INT DEFAULT 0,
+    PRIMARY KEY (anio)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+INSERT IGNORE INTO numeracion_proforma (anio, ultimo) VALUES (YEAR(CURDATE()), 0);
 
 -- ─── Configuración de la aplicación ─────────────────────────
 CREATE TABLE IF NOT EXISTS configuracion (

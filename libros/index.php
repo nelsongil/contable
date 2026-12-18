@@ -7,7 +7,7 @@ require_once __DIR__ . '/../includes/header.php';
 
 $anio  = (int)get('anio', date('Y'));
 $trim  = (int)get('trim', 0);
-$facturas = getFacturasEmitidas($anio, $trim);
+$facturas = getFacturasEmitidas($anio, $trim, false);
 ?>
 
 <div class="topbar">

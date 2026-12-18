@@ -38,13 +38,15 @@ require_once __DIR__ . '/../includes/header.php';
               <li>Selecciona el cliente (o escribe su nombre directamente si aún no está en la agenda).</li>
               <li>Añade las líneas de concepto con cantidad, descripción y precio unitario.</li>
               <li>Elige el tipo de IVA (21 %, 10 % o 4 %) y, si aplica, el porcentaje de retención IRPF.</li>
-              <li>Guarda como <strong>Emitida</strong> para que compute en el resumen trimestral,
-                  o como <strong>Borrador</strong> si aún no está lista para enviar.</li>
+              <li>Pulsa <strong>Guardar borrador</strong> mientras la factura no esté lista:
+                  un borrador no consume número, no cuenta en libros ni modelos y se puede editar o eliminar.</li>
+              <li>Cuando esté lista, pulsa <strong>Emitir factura</strong>. Se le asigna el número definitivo
+                  y la factura queda bloqueada: ya no se puede modificar.</li>
             </ol>
 
             <h6 class="fw-bold mb-2">Numeración automática</h6>
             <p class="mb-2">
-              El sistema asigna el número correlativo según el formato configurado en
+              El número se asigna al emitir, nunca al guardar un borrador. El sistema usa el formato configurado en
               <strong>Configuración → Empresa y nº</strong> (prefijo + año + dígitos, ej. <code>F20260001</code>).
               No puedes repetir el mismo número dentro de un año: si necesitas empezar desde otro número,
               ajusta el campo "Próximo nº de factura" en los ajustes.
@@ -52,15 +54,33 @@ require_once __DIR__ . '/../includes/header.php';
 
             <h6 class="fw-bold mb-2">Marcar una factura como pagada</h6>
             <p class="mb-2">
-              Abre la factura y cambia su estado a <strong>Pagada</strong>. Esto es solo informativo:
-              no afecta al cálculo fiscal, que siempre se basa en la fecha de emisión (criterio de caja
-              simplificado no está implementado).
+              Abre la factura y pulsa <strong>Marcar pagada</strong>. Esto es solo informativo:
+              no afecta al cálculo fiscal, que siempre se basa en la fecha de la factura.
             </p>
 
-            <h6 class="fw-bold mb-2">Cancelar una factura</h6>
+            <h6 class="fw-bold mb-2">Rectificar una factura emitida</h6>
             <p class="mb-2">
-              Cambia el estado a <strong>Cancelada</strong>. Las facturas canceladas <em>no</em> computan
-              en los totales ni en los modelos fiscales. No se eliminan para mantener el historial.
+              Abre la factura y pulsa <strong>Rectificar</strong>. El formulario muestra la factura original
+              y te deja escribir la versión corregida; la aplicación emite una
+              <strong>factura rectificativa</strong> por la diferencia (puede ser negativa, como un abono).
+              La original no se toca y sigue contando en su trimestre; la rectificativa cuenta en el
+              trimestre de su fecha, así que también sirve si la original ya estaba presentada.
+            </p>
+            <h6 class="fw-bold mb-2">Facturas proforma</h6>
+            <p class="mb-2">
+              Una proforma es un <strong>documento no fiscal</strong> para presentar una oferta o pedir un anticipo;
+              no es una factura y no debe incluirse en libros ni modelos. Desde <strong>Nueva factura</strong>
+              pulsa <strong>Guardar proforma</strong>: se guarda con su propia serie (por defecto
+              <code>P202600001</code>, configurable en Empresa y nº) y no consume número de factura.
+            </p>
+            <p class="mb-2">
+              Cuando el cliente la acepte, abre la proforma y pulsa <strong>Convertir en factura</strong>.
+              Se crea un borrador con los mismos datos y líneas para que lo revises y lo emitas; la proforma
+              se conserva como histórico y queda vinculada a la factura resultante.
+            </p>
+            <p class="mb-2">
+              La opción <strong>Anular</strong> es distinta: conserva el número y saca la factura de los
+              libros y modelos. Úsala solo si la factura no llegó a entregarse al cliente.
             </p>
 
             <div class="alert alert-warning py-2 mt-3" style="font-size:.82rem">

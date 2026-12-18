@@ -232,6 +232,287 @@ function siguienteNumeroFactura(): string {
     return $pref . $anioStr . $numeroStr;
 }
 
+// ─── Siguiente número de proforma ────────────────────────────
+// Serie independiente de la fiscal. Una proforma no es una factura y no
+// debe consumir números de la serie de facturas.
+function siguienteNumeroProforma(): string {
+    $pref    = getConfig('proforma_prefijo', 'P');
+    $usaAnio = getConfig('factura_usa_anio', true);
+    $digitos = (int)getConfig('factura_digitos', 5);
+    $anio    = (int)date('Y');
+    $db      = getDB();
+
+    if ($pref === '') $pref = 'P';
+    $anioStr = $usaAnio ? (string)$anio : '';
+    $patron  = $pref . $anioStr . '%';
+    $offset  = strlen($pref . $anioStr) + 1;
+
+    // Sincronizar con el máximo real de proformas por si la tabla de
+    // numeración quedó desfasada.
+    $stmt = $db->prepare(
+        "SELECT COALESCE(MAX(CAST(SUBSTRING(numero, ?) AS UNSIGNED)), 0)
+         FROM facturas_emitidas
+         WHERE tipo_factura='proforma' AND numero LIKE ?"
+    );
+    $stmt->execute([$offset, $patron]);
+    $maxReal = (int)$stmt->fetchColumn();
+
+    $db->prepare("INSERT IGNORE INTO numeracion_proforma (anio, ultimo) VALUES (?, ?)")
+       ->execute([$anio, $maxReal]);
+    $db->prepare("UPDATE numeracion_proforma SET ultimo = ? WHERE anio = ? AND ultimo < ?")
+       ->execute([$maxReal, $anio, $maxReal]);
+    $db->prepare("UPDATE numeracion_proforma SET ultimo = LAST_INSERT_ID(ultimo + 1) WHERE anio = ?")
+       ->execute([$anio]);
+    $ultimo = (int)$db->query("SELECT LAST_INSERT_ID()")->fetchColumn();
+
+    return $pref . $anioStr . str_pad($ultimo, $digitos, '0', STR_PAD_LEFT);
+}
+
+// ─── Emitir un borrador ──────────────────────────────────────
+// Asigna el número definitivo y bloquea la factura. Solo actúa sobre
+// borradores: una factura ya emitida no se modifica, se rectifica.
+// El FOR UPDATE evita que dos peticiones emitan el mismo borrador.
+function emitirFactura(int $id): array {
+    $db = getDB();
+    try {
+        $db->beginTransaction();
+
+        $st = $db->prepare("SELECT estado, fecha, trimestre, trimestre_manual
+                            FROM facturas_emitidas WHERE id=? FOR UPDATE");
+        $st->execute([$id]);
+        $f = $st->fetch();
+        if (!$f) {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'La factura no existe.'];
+        }
+        if ($f['estado'] !== 'borrador') {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'Solo se pueden emitir borradores.'];
+        }
+
+        // Revalidar el trimestre en el momento de emitir: el borrador puede
+        // haberse guardado antes de que ese trimestre se cerrara. Se usa el
+        // mismo periodo que los informes de ventas: YEAR(fecha) y el
+        // trimestre efectivo (manual o natural).
+        $anioFiscal  = (int)date('Y', strtotime($f['fecha']));
+        $trimNatural = (int)$f['trimestre'];
+        $trimFiscal  = (int)($f['trimestre_manual'] ?? $trimNatural);
+        $valTrimestre = validarTrimestreEditable($anioFiscal, $trimFiscal);
+        if (!$valTrimestre['ok']) {
+            $db->rollBack();
+            return ['ok' => false, 'error' => $valTrimestre['error']];
+        }
+
+        $numero = siguienteNumeroFactura();
+        $db->prepare("UPDATE facturas_emitidas
+                      SET numero=?, estado='emitida', emitida_en=NOW()
+                      WHERE id=? AND estado='borrador'")
+           ->execute([$numero, $id]);
+        $db->commit();
+
+        auditLog('facturas_emitidas', $id, 'emitir',
+                 ['estado' => 'borrador', 'numero' => null],
+                 ['estado' => 'emitida', 'numero' => $numero]);
+
+        return ['ok' => true, 'numero' => $numero];
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        error_log('Error al emitir factura ' . $id . ': ' . $e->getMessage());
+        return ['ok' => false, 'error' => 'No se pudo emitir la factura. Inténtalo de nuevo.'];
+    }
+}
+
+// ─── Eliminar un borrador ────────────────────────────────────
+// Un borrador no es una factura, así que se borra físicamente. Solo se
+// permite sobre borradores; las líneas se eliminan en CASCADE.
+function eliminarBorrador(int $id): array {
+    $db = getDB();
+    try {
+        $db->beginTransaction();
+
+        $st = $db->prepare("SELECT id, estado, numero, cliente_nombre, total
+                            FROM facturas_emitidas WHERE id=? FOR UPDATE");
+        $st->execute([$id]);
+        $f = $st->fetch();
+        if (!$f) {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'El borrador no existe.'];
+        }
+        if ($f['estado'] !== 'borrador') {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'Solo se pueden eliminar borradores.'];
+        }
+
+        $del = $db->prepare("DELETE FROM facturas_emitidas WHERE id=? AND estado='borrador'");
+        $del->execute([$id]);
+        if ($del->rowCount() !== 1) {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'El borrador ya no está disponible.'];
+        }
+        $db->commit();
+
+        auditLog('facturas_emitidas', $id, 'eliminar', $f, null);
+
+        return ['ok' => true];
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        error_log('Error al eliminar borrador ' . $id . ': ' . $e->getMessage());
+        return ['ok' => false, 'error' => 'No se pudo eliminar el borrador. Inténtalo de nuevo.'];
+    }
+}
+
+// ─── Rectificativas ──────────────────────────────────────────
+// Devuelve las rectificativas que corrigen una factura, de la más
+// antigua a la más reciente.
+function getRectificativasDe(int $facturaId): array {
+    try {
+        $st = getDB()->prepare(
+            "SELECT id, numero, fecha, total, estado, motivo_rectificacion
+             FROM facturas_emitidas
+             WHERE rectifica_a=? AND tipo_factura='rectificativa'
+             ORDER BY fecha, id"
+        );
+        $st->execute([$facturaId]);
+        return $st->fetchAll();
+    } catch (PDOException) {
+        // Migración de rectificativas aún no aplicada: la vista sigue funcionando.
+        return [];
+    }
+}
+
+// ─── Proformas ───────────────────────────────────────────────
+// Una proforma es un documento no fiscal: no computa en libros ni modelos
+// y no se rectifica. Se convierte en un borrador de factura y se conserva
+// como histórico.
+
+// Factura creada a partir de una proforma (NULL si aún no se convirtió).
+function getFacturaDeProforma(int $proformaId): array|false {
+    try {
+        $st = getDB()->prepare(
+            "SELECT id, numero, estado, fecha, total
+             FROM facturas_emitidas
+             WHERE proforma_origen_id=? AND estado <> 'cancelada'
+             ORDER BY id DESC LIMIT 1"
+        );
+        $st->execute([$proformaId]);
+        return $st->fetch();
+    } catch (PDOException) {
+        // Migración de proformas aún no aplicada.
+        return false;
+    }
+}
+
+// Convierte una proforma en un borrador normal, copiando datos y líneas.
+// La proforma se mantiene intacta (solo queda vinculada por la nueva factura).
+function convertirProformaEnBorrador(int $proformaId): array {
+    $db = getDB();
+    try {
+        $db->beginTransaction();
+
+        $st = $db->prepare("SELECT * FROM facturas_emitidas WHERE id=? FOR UPDATE");
+        $st->execute([$proformaId]);
+        $p = $st->fetch();
+        if (!$p) {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'La proforma no existe.'];
+        }
+        if (($p['tipo_factura'] ?? 'normal') !== 'proforma') {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'El documento no es una proforma.'];
+        }
+
+        $existente = getFacturaDeProforma($proformaId);
+        if ($existente) {
+            $db->rollBack();
+            $ref = $existente['numero'] ?: ('borrador #' . $existente['id']);
+            return ['ok' => false,
+                    'error' => "Esta proforma ya se convirtió en la factura {$ref}.",
+                    'factura_id' => (int)$existente['id']];
+        }
+
+        $hoy   = date('Y-m-d');
+        $notas = trim((string)($p['notas'] ?? ''));
+        $notas = ($notas !== '' ? $notas . "\n\n" : '')
+               . "Creada desde la proforma {$p['numero']}.";
+
+        $db->prepare(
+            "INSERT INTO facturas_emitidas
+             (numero,fecha,fecha_vencimiento,cliente_id,cliente_nombre,cliente_nif,
+              base_imponible,porcentaje_iva,cuota_iva,porcentaje_irpf,cuota_irpf,
+              total,liquido,notas,estado,emitida_en,tipo_factura,proforma_origen_id,
+              trimestre,trimestre_manual)
+             VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,'borrador',NULL,'normal',?,?,NULL)"
+        )->execute([
+            $hoy, $p['fecha_vencimiento'] ?: null, $p['cliente_id'],
+            $p['cliente_nombre'], $p['cliente_nif'],
+            $p['base_imponible'], $p['porcentaje_iva'], $p['cuota_iva'],
+            $p['porcentaje_irpf'], $p['cuota_irpf'], $p['total'], $p['liquido'],
+            $notas, $proformaId, trimestre($hoy),
+        ]);
+        $nuevoId = (int)$db->lastInsertId();
+
+        $db->prepare(
+            "INSERT INTO facturas_emitidas_lineas
+             (factura_id,orden,cantidad,descripcion,precio,total)
+             SELECT ?, orden, cantidad, descripcion, precio, total
+             FROM facturas_emitidas_lineas WHERE factura_id=? ORDER BY orden"
+        )->execute([$nuevoId, $proformaId]);
+
+        $db->commit();
+
+        auditLog('facturas_emitidas', $nuevoId, 'convertir_proforma',
+                 ['proforma_id' => $proformaId, 'numero' => $p['numero']],
+                 ['factura_id' => $nuevoId, 'estado' => 'borrador']);
+
+        return ['ok' => true, 'id' => $nuevoId];
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        error_log('Error al convertir proforma ' . $proformaId . ': ' . $e->getMessage());
+        return ['ok' => false, 'error' => 'No se pudo convertir la proforma. Inténtalo de nuevo.'];
+    }
+}
+
+// Elimina una proforma no convertida (documento no fiscal).
+function eliminarProforma(int $id): array {
+    $db = getDB();
+    try {
+        $db->beginTransaction();
+
+        $st = $db->prepare("SELECT id, tipo_factura, numero, cliente_nombre, total
+                            FROM facturas_emitidas WHERE id=? FOR UPDATE");
+        $st->execute([$id]);
+        $p = $st->fetch();
+        if (!$p) {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'La proforma no existe.'];
+        }
+        if (($p['tipo_factura'] ?? 'normal') !== 'proforma') {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'Solo se pueden eliminar proformas.'];
+        }
+        if (getFacturaDeProforma($id)) {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'La proforma ya se convirtió en factura y no se puede eliminar.'];
+        }
+
+        $del = $db->prepare("DELETE FROM facturas_emitidas WHERE id=? AND tipo_factura='proforma'");
+        $del->execute([$id]);
+        if ($del->rowCount() !== 1) {
+            $db->rollBack();
+            return ['ok' => false, 'error' => 'La proforma ya no está disponible.'];
+        }
+        $db->commit();
+
+        auditLog('facturas_emitidas', $id, 'eliminar_proforma', $p, null);
+
+        return ['ok' => true];
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        error_log('Error al eliminar proforma ' . $id . ': ' . $e->getMessage());
+        return ['ok' => false, 'error' => 'No se pudo eliminar la proforma. Inténtalo de nuevo.'];
+    }
+}
+
 // ─── CSRF ────────────────────────────────────────────────────
 function csrfToken(): string {
     if (session_status() === PHP_SESSION_NONE) session_start();
@@ -318,18 +599,23 @@ function getProveedor(int $id): array|false {
 /**
  * Obtiene facturas emitidas filtradas por año y trimestre.
  * Usa el trimestre efectivo (COALESCE(trimestre_manual, trimestre)).
+ * Por defecto excluye borradores y proformas: no son facturas fiscales.
  */
-function getFacturasEmitidas(int $anio = 0, int $trim = 0): array {
+function getFacturasEmitidas(int $anio = 0, int $trim = 0, bool $incluirBorradores = false): array {
     $db   = getDB();
     $where = ["1=1"];
     $params = [];
+    if (!$incluirBorradores) {
+        $where[] = "fe.estado <> 'borrador'";
+        $where[] = "COALESCE(fe.tipo_factura,'normal') <> 'proforma'";
+    }
     if ($anio) { $where[] = "YEAR(fecha)=?"; $params[] = $anio; }
     if ($trim) { $where[] = "COALESCE(trimestre_manual, trimestre)=?"; $params[] = $trim; }
     $sql = "SELECT fe.*, c.nombre AS cliente_nombre_actual
             FROM facturas_emitidas fe
             LEFT JOIN clientes c ON c.id = fe.cliente_id
             WHERE " . implode(' AND ', $where) . "
-            ORDER BY fecha DESC, numero DESC";
+            ORDER BY fecha DESC, COALESCE(fe.numero,'') DESC";
     $st = $db->prepare($sql);
     $st->execute($params);
     return $st->fetchAll();
@@ -446,7 +732,8 @@ function resumenTrimestral(int $anio, int $trim): array {
             COALESCE(SUM(CASE WHEN porcentaje_iva=4  THEN base_imponible ELSE 0 END),0)  base_4,
             COALESCE(SUM(CASE WHEN porcentaje_iva=4  THEN cuota_iva      ELSE 0 END),0)  iva_4
          FROM facturas_emitidas
-         WHERE YEAR(fecha)=? AND COALESCE(trimestre_manual, trimestre)=? AND estado!='cancelada'"
+         WHERE YEAR(fecha)=? AND COALESCE(trimestre_manual, trimestre)=? AND estado NOT IN ('borrador','cancelada')
+           AND COALESCE(tipo_factura,'normal') <> 'proforma'"
     );
     $ve->execute([$anio, $trim]);
     $ventas = $ve->fetch();
