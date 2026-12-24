@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS facturas_emitidas (
     cliente_id      INT,
     cliente_nombre  VARCHAR(150),   -- copia por si el cliente cambia
     cliente_nif     VARCHAR(20),
+    cliente_direccion VARCHAR(255), -- snapshot fiscal al emitir
+    cliente_cp      VARCHAR(10),
+    cliente_ciudad  VARCHAR(100),
+    cliente_provincia VARCHAR(100),
     base_imponible  DECIMAL(12,2) DEFAULT 0.00,
     porcentaje_iva  DECIMAL(5,2)  DEFAULT 21.00,
     cuota_iva       DECIMAL(12,2) DEFAULT 0.00,
@@ -61,6 +65,8 @@ CREATE TABLE IF NOT EXISTS facturas_emitidas (
     rectifica_a     INT NULL,               -- id de la factura original
     motivo_rectificacion VARCHAR(300) NULL,
     proforma_origen_id INT NULL,            -- factura creada desde esta proforma
+    huella          CHAR(64) NULL,          -- huella del registro de alta (Veri*Factu)
+    registro_alta_id BIGINT NULL,           -- id del registro de alta
     INDEX idx_proforma_origen (proforma_origen_id),
     trimestre       TINYINT(1),
     trimestre_manual TINYINT(1) DEFAULT NULL,
@@ -78,6 +84,52 @@ CREATE TABLE IF NOT EXISTS facturas_emitidas_lineas (
     precio      DECIMAL(12,4) DEFAULT 0.0000,
     total       DECIMAL(12,2) DEFAULT 0.00,
     FOREIGN KEY (factura_id) REFERENCES facturas_emitidas(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ─── Libro de facturación Veri*Factu ────────────────────────
+CREATE TABLE IF NOT EXISTS verifactu_secuencia (
+    id                 TINYINT NOT NULL PRIMARY KEY,
+    ultima_huella      CHAR(64) NULL DEFAULT NULL,
+    ultimo_registro_id BIGINT NULL DEFAULT NULL,
+    ultima_huella_evento CHAR(64) NULL DEFAULT NULL,
+    ultimo_evento_id     BIGINT NULL DEFAULT NULL,
+    actualizado_en     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+INSERT IGNORE INTO verifactu_secuencia (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS verifactu_registros (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    factura_id      INT NOT NULL,
+    tipo            ENUM('alta','anulacion','rectificacion') NOT NULL,
+    serie           VARCHAR(20) NOT NULL,
+    numero          VARCHAR(60) NOT NULL,
+    fecha           DATE NOT NULL,
+    huella          CHAR(64) NOT NULL,
+    huella_anterior CHAR(64) NOT NULL,
+    xml             MEDIUMTEXT NOT NULL,
+    estado_envio    ENUM('no_aplica','pendiente','enviado','error') NOT NULL DEFAULT 'no_aplica',
+    enviado_en      DATETIME NULL DEFAULT NULL,
+    error           TEXT NULL DEFAULT NULL,
+    creado_en       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_verifactu_huella (huella),
+    KEY idx_verifactu_factura (factura_id),
+    KEY idx_verifactu_tipo (tipo),
+    CONSTRAINT fk_verifactu_factura
+        FOREIGN KEY (factura_id) REFERENCES facturas_emitidas(id)
+        ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS verifactu_eventos (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tipo            VARCHAR(50) NOT NULL,
+    fecha_hora_huso VARCHAR(35) NULL DEFAULT NULL,
+    huella          CHAR(64) NOT NULL,
+    huella_anterior CHAR(64) NOT NULL,
+    datos           MEDIUMTEXT NOT NULL,
+    xml             MEDIUMTEXT NULL DEFAULT NULL,
+    creado_en       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_verifactu_evento_huella (huella)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ─── Facturas recibidas (compras) ───────────────────────────

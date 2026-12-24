@@ -35,6 +35,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $clienteNombre = trim((string)post('cliente_nombre')) ?: (string)($original['cliente_nombre'] ?? '');
     }
     $clienteNif    = ($cliente['nif'] ?? '') ?: (string)($original['cliente_nif'] ?? '');
+    $clienteDireccion = ($cliente['direccion'] ?? '') ?: (string)($original['cliente_direccion'] ?? '');
+    $clienteCp        = ($cliente['cp'] ?? '') ?: (string)($original['cliente_cp'] ?? '');
+    $clienteCiudad    = ($cliente['ciudad'] ?? '') ?: (string)($original['cliente_ciudad'] ?? '');
+    $clienteProvincia = ($cliente['provincia'] ?? '') ?: (string)($original['cliente_provincia'] ?? '');
     $pctIva        = (float)post('pct_iva', 21);
     $pctIrpf       = (float)post('pct_irpf', 0);
 
@@ -85,12 +89,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $valTrimestre = validarTrimestreEditable((int)date('Y', strtotime($fecha)), trimestre($fecha));
         if (!$valTrimestre['ok']) {
             $error = $valTrimestre['error'];
+        } else {
+            $errorDestinatario = verifactuValidarDestinatario(
+                $clienteNif,
+                $clienteNombre,
+                $clienteDireccion,
+                $clienteCp,
+                $clienteCiudad,
+                $clienteProvincia
+            );
+            if ($errorDestinatario !== null) {
+                $error = $errorDestinatario;
+            }
         }
     }
 
     if (empty($error)) {
         try {
             $db->beginTransaction();
+
+            // Bloquear la original y revalidar dentro de la transacción: dos
+            // pestañas no pueden emitir dos rectificativas por la misma factura.
+            $st = $db->prepare("SELECT id, estado FROM facturas_emitidas WHERE id=? FOR UPDATE");
+            $st->execute([$id]);
+            $origLock = $st->fetch();
+            if (!$origLock || !in_array($origLock['estado'], ['emitida', 'pagada'], true)) {
+                throw new InvalidArgumentException('La factura original ya no se puede rectificar.');
+            }
+            $st = $db->prepare("SELECT id FROM facturas_emitidas
+                                WHERE rectifica_a=? AND estado <> 'cancelada' LIMIT 1");
+            $st->execute([$id]);
+            if ($st->fetch()) {
+                throw new InvalidArgumentException('Ya existe una rectificativa para esta factura. Anúlala antes de emitir otra.');
+            }
 
             $numero = siguienteNumeroFactura();
             $trim   = trimestre($fecha);
@@ -107,11 +138,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $db->prepare("INSERT INTO facturas_emitidas
                           (numero,fecha,fecha_vencimiento,cliente_id,cliente_nombre,cliente_nif,
+                           cliente_direccion,cliente_cp,cliente_ciudad,cliente_provincia,
                            base_imponible,porcentaje_iva,cuota_iva,porcentaje_irpf,cuota_irpf,
                            total,liquido,notas,estado,emitida_en,tipo_factura,rectifica_a,
                            motivo_rectificacion,trimestre,trimestre_manual)
-                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
                ->execute([$numero, $fecha, null, $clienteId ?: null, $clienteNombre, $clienteNif,
+                          $clienteDireccion, $clienteCp, $clienteCiudad, $clienteProvincia,
                           $dBase, $pctIva, $dIva, $pctIrpf, $dIrpf,
                           $dTotal, $dLiquido, $notas, 'emitida', date('Y-m-d H:i:s'),
                           'rectificativa', $id, $motivo, $trim, null]);
@@ -121,6 +154,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                           (factura_id,orden,cantidad,descripcion,precio,total)
                           VALUES (?,0,1,?,?,?)")
                ->execute([$nuevoId, $descLinea, $dBase, $dBase]);
+
+            // Registro Veri*Factu de la rectificativa (TipoFactura R1). Se
+            // genera antes del commit: si falla, no queda factura sin registro.
+            $facturaRect = [
+                'id'                   => $nuevoId,
+                'numero'               => $numero,
+                'fecha'                => $fecha,
+                'tipo_factura'         => 'rectificativa',
+                'base_imponible'       => $dBase,
+                'porcentaje_iva'       => $pctIva,
+                'cuota_iva'            => $dIva,
+                'porcentaje_irpf'      => $pctIrpf,
+                'cuota_irpf'           => $dIrpf,
+                'total'                => $dTotal,
+                'liquido'              => $dLiquido,
+                'cliente_nombre'       => $clienteNombre,
+                'cliente_nif'          => $clienteNif,
+                'rectifica_a'          => $id,
+                'rectifica_numero'     => $original['numero'],
+                'rectifica_fecha'      => $original['fecha'],
+                'motivo_rectificacion' => $motivo,
+            ];
+            $registro = verifactuRegistrarAlta(
+                $db,
+                $facturaRect,
+                [['descripcion' => $descLinea]],
+                'rectificacion'
+            );
+            $db->prepare("UPDATE facturas_emitidas SET huella=?, registro_alta_id=? WHERE id=?")
+               ->execute([$registro['huella'], $registro['registro_id'], $nuevoId]);
 
             $db->commit();
 
@@ -132,10 +195,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             flash("Factura rectificativa {$numero} emitida correctamente.");
             redirect('/facturas/ver.php?id=' . $nuevoId);
-        } catch (PDOException $e) {
+        } catch (Throwable $e) {
             if ($db->inTransaction()) $db->rollBack();
             error_log("Error rectificativa: " . $e->getMessage() . " | Code: " . $e->getCode());
-            $error = "No se pudo emitir la rectificativa. Inténtalo de nuevo; si persiste, revisa el registro de errores.";
+            $error = $e instanceof InvalidArgumentException
+                ? $e->getMessage()
+                : "No se pudo emitir la rectificativa ni su registro Veri*Factu. Inténtalo de nuevo; si persiste, revisa el registro de errores.";
         }
     }
 }

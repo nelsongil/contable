@@ -3,6 +3,16 @@ config/database.php
 error_log
 config/.installed
 
+# Secretos locales (certificado, contraseña, .env)
+.env
+.env.*
+!.env.example
+config/certs/
+*.p12
+*.pfx
+*.pem
+*.key
+
 # PHP/Web temporary files
 .htaccess
 *.log
@@ -18,3 +28,13 @@ tmp/
 
 # Archivos del servidor/hosting (no pertenecen al proyecto)
 .well-known/
+
+# Documentación binaria de la AEAT (se descarga de la sede; los XSD sí se versionan)
+docs/verifactu/spec/*.pdf
+docs/verifactu/spec/*.xlsx
+docs/verifactu/spec/extracted/
+
+# Notas y memoria locales del agente
+CLAUDE.local.md
+memory/
+.claude/

@@ -64,6 +64,9 @@ require_once includes/footer.php (cierra </body></html>)
 | `empleados` | Empleados (módulo opcional). nombre, NIF, puesto, salario, IRPF% |
 | `retenciones_empleados` | Retenciones IRPF mensuales. UNIQUE (empleado_id, anio, mes) |
 | `ia_uso` | Registro de uso del escaneo con IA (latencia, tokens, estado, usuario) |
+| `verifactu_registros` | Libro append-only de registros Veri*Factu (alta, anulación, rectificación) |
+| `verifactu_eventos` | Libro append-only de eventos del sistema Veri*Factu |
+| `verifactu_secuencia` | Fila única con la última huella y el último registro de la cadena |
 
 ### Convenciones de BD
 - Todos los campos monetarios son `DECIMAL(12,2)`
@@ -75,7 +78,7 @@ require_once includes/footer.php (cierra </body></html>)
 - `facturas_emitidas.tipo_factura` (`normal | rectificativa | proforma`), `rectifica_a` (id de la original), `motivo_rectificacion` y `proforma_origen_id` describen las rectificativas por diferencias y las proformas. La original conserva su número y su periodo; la rectificativa lleva su propio número y el delta.
 - Una **proforma** es un documento no fiscal: usa la serie `numeracion_proforma` (prefijo configurable, por defecto `P202600001`), no computa en libros ni modelos y se convierte en un borrador normal. Al excluir documentos no fiscales hay que filtrar `estado <> 'borrador'` **y** `tipo_factura <> 'proforma'`.
 - Las facturas emitidas solo son editables mientras son borrador. Una factura emitida se corrige con una rectificativa o se anula (`cancelada`, conservando el número). Las proformas no convertidas también se pueden editar o eliminar.
-- Las facturas emitidas copian `cliente_nombre` y `cliente_nif` en el momento de creación (desnormalización intencional para histórico)
+- Las facturas emitidas copian `cliente_nombre`, `cliente_nif` y la dirección fiscal (`cliente_direccion`, `cliente_cp`, `cliente_ciudad`, `cliente_provincia`) en el momento de emisión (desnormalización intencional para histórico). El PDF debe usar ese snapshot, no el cliente actual.
 - Los registros de clientes/proveedores nunca se borran físicamente — se desactivan (`activo=0`)
 
 ### Schema
@@ -297,6 +300,61 @@ Flujo móvil para dar de alta facturas de compra desde una foto o un PDF.
 - **Seguridad:** la API key nunca llega al navegador; los logs no guardan imagen ni respuesta cruda.
 
 ---
+
+## Veri*Factu (v2.1.x+)
+
+Sistema de facturación conforme al RD 1007/2023 en modalidad **no verificable**:
+los registros se conservan y se ponen a disposición de la AEAT, sin envío en tiempo real.
+
+- `includes/verifactu.php` — huella SHA-256, canonicalización, secuencia y datos de entrada.
+- `includes/verifactu_xml.php` — XML oficial `RegistroAlta`/`RegistroAnulacion` y funciones
+  `verifactuRegistrarAlta()` / `verifactuRegistrarAnulacion()`.
+- `includes/verifactu_qr.php` — payload del QR y `verifactuQrSvg()`; usa `vendor/qr/`.
+- `emitirFactura()` crea el registro de alta dentro de la misma transacción que la emisión.
+  Si la huella o el XML fallan, la factura no se emite ni consume número.
+- La anulación y la rectificación también generan su registro antes del commit.
+- La huella se calcula con los campos y el orden de la especificación v0.1.2; los vectores
+  oficiales están en `tests/VerifactuHuellaTest.php`. El XML se valida contra el XSD oficial
+  en `tests/VerifactuRegistroTest.php`.
+- La cadena es **global**, no por factura: `verifactu_secuencia.ultimo_registro_id` indica el
+  registro anterior para `<Encadenamiento>`. La anulación de una factura encadena con el
+  último registro del sistema, no con el alta de esa factura.
+- Facturas emitidas: `huella` y `registro_alta_id` quedan sellados al emitir. El trigger
+  `trg_facturas_emitidas_datos_fiscales` impide modificar datos fiscales y volver a
+  `borrador`; `trg_facturas_emitidas_no_delete` impide borrarlas. Borradores y proformas
+  siguen editables.
+- La emisión se hace desde `facturas/nueva.php` y desde `emitirFactura()`; ambos caminos
+  generan el registro. Cualquier flujo nuevo que ponga `estado='emitida'` debe sellar
+  `huella` y `registro_alta_id` en el mismo `UPDATE`.
+- La rectificación bloquea la factura original con `FOR UPDATE` y rechaza una segunda
+  rectificativa viva; la anulación rechaza facturas con rectificativa.
+- El QR se muestra en el PDF de facturas fiscales (no en borradores ni proformas). El entorno
+  se lee de `VERIFACTU_ENTORNO` (`pruebas`/`produccion`) en `%LOCALAPPDATA%\Contable\.env`;
+  si no existe, se usa producción.
+- **Exportación** (`includes/verifactu_export.php`): empaqueta un ZIP con un XML por registro
+  (`RegistroAlta`/`RegistroAnulacion`) y los `RegFactuSistemaFacturacion` de
+  `SuministroLR.xsd` en lotes de 1.000. La UI es `libros/verifactu_export.php` +
+  `libros/verifactu_export_process.php` (solo admin). Incluye altas, anulaciones y
+  rectificaciones.
+- **Firma XAdES** (`includes/verifactu_firma.php`): firma cada registro de forma individual
+  con XAdES Enveloped y la política de la AGE. La firma va sobre `RegistroAlta`/
+  `RegistroAnulacion`, nunca sobre el sobre. El certificado se lee de
+  `VERIFACTU_CERT_PATH`/`VERIFACTU_CERT_PASS`; si no hay, la exportación sale sin firmar y
+  el LEEME lo indica. Es configuración, no código: al renovar el FNMT solo se sustituye el
+  `.p12` y la contraseña. `vendor/xmlseclibs/` (BSD-3) hace la parte XMLDSig; el perfil
+  XAdES (política, SigningCertificate, DataObjectFormat) se construye en PHP.
+- **Eventos** (`includes/verifactu_eventos.php`): la exportación registra y firma el evento
+  `08` (`ExportacionRegFacturacionPeriodo`). La cadena de eventos es independiente de la de
+  facturas (`verifactu_secuencia.ultima_huella_evento`). El evento exige certificado; sin él
+  no se registra. La huella usa la cadena propia de la especificación v0.1.2 (dos `NIF`:
+  sistema y obligado).
+- **Validación de contenido** (`verifactuValidarDestinatario` en `includes/verifactu.php`):
+  una factura no simplificada exige NIF de 9 caracteres y dirección, CP, ciudad y provincia
+  del destinatario. Se aplica al emitir (`nueva.php` y `emitirFactura()`) y al rectificar.
+  Los borradores siguen guardándose incompletos. Las facturas simplificadas para
+  particulares sin NIF **no** están implementadas.
+- La firma y los eventos están probados con certificado autofirmado; firmar en producción y
+  validar contra la AEAT exige renovar el FNMT (el actual caducó el 15/03/2025).
 
 ## Exportación AEAT — Libros Registro (v1.7+)
 

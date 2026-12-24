@@ -1,5 +1,8 @@
 <?php
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../config/env.php';
+require_once __DIR__ . '/verifactu_xml.php';
+loadEnv();
 
 // ─── Configuración ──────────────────────────────────────────
 function getConfig(string $key, $default = null) {
@@ -277,7 +280,11 @@ function emitirFactura(int $id): array {
     try {
         $db->beginTransaction();
 
-        $st = $db->prepare("SELECT estado, fecha, trimestre, trimestre_manual
+        $st = $db->prepare("SELECT id, numero, estado, fecha, cliente_id, cliente_nombre, cliente_nif,
+                                   cliente_direccion, cliente_cp, cliente_ciudad, cliente_provincia,
+                                   base_imponible, porcentaje_iva, cuota_iva, porcentaje_irpf, cuota_irpf,
+                                   total, liquido, notas, tipo_factura, rectifica_a, motivo_rectificacion,
+                                   trimestre, trimestre_manual
                             FROM facturas_emitidas WHERE id=? FOR UPDATE");
         $st->execute([$id]);
         $f = $st->fetch();
@@ -304,10 +311,67 @@ function emitirFactura(int $id): array {
         }
 
         $numero = siguienteNumeroFactura();
-        $db->prepare("UPDATE facturas_emitidas
-                      SET numero=?, estado='emitida', emitida_en=NOW()
-                      WHERE id=? AND estado='borrador'")
-           ->execute([$numero, $id]);
+
+        // Refrescar los datos fiscales del cliente en el momento de emitir.
+        // Si el cliente ya no existe, se conserva el snapshot del borrador.
+        $cli = !empty($f['cliente_id']) ? getCliente((int)$f['cliente_id']) : null;
+
+        // Registro Veri*Factu dentro de la misma transacción: si la huella o
+        // el XML fallan, no se emite la factura ni se consume el número.
+        $facturaReg = array_merge($f, [
+            'id'                 => $id,
+            'numero'             => $numero,
+            'cliente_nombre'     => ($cli['nombre'] ?? '') ?: $f['cliente_nombre'],
+            'cliente_nif'        => ($cli['nif'] ?? '') ?: $f['cliente_nif'],
+            'cliente_direccion'  => ($cli['direccion'] ?? '') ?: $f['cliente_direccion'],
+            'cliente_cp'         => ($cli['cp'] ?? '') ?: $f['cliente_cp'],
+            'cliente_ciudad'     => ($cli['ciudad'] ?? '') ?: $f['cliente_ciudad'],
+            'cliente_provincia'  => ($cli['provincia'] ?? '') ?: $f['cliente_provincia'],
+            'tipo_factura'       => $f['tipo_factura'] ?: 'normal',
+        ]);
+
+        $errorDestinatario = verifactuValidarDestinatario(
+            $facturaReg['cliente_nif'],
+            $facturaReg['cliente_nombre'],
+            $facturaReg['cliente_direccion'],
+            $facturaReg['cliente_cp'],
+            $facturaReg['cliente_ciudad'],
+            $facturaReg['cliente_provincia']
+        );
+        if ($errorDestinatario !== null) {
+            throw new InvalidArgumentException($errorDestinatario);
+        }
+        $stLineas = $db->prepare("SELECT descripcion FROM facturas_emitidas_lineas
+                                  WHERE factura_id=? ORDER BY orden, id");
+        $stLineas->execute([$id]);
+        $lineasReg = $stLineas->fetchAll(PDO::FETCH_ASSOC);
+        $registro  = verifactuRegistrarAlta($db, $facturaReg, $lineasReg, 'alta');
+
+        $stSellar = $db->prepare("UPDATE facturas_emitidas
+                      SET numero=?, estado='emitida', emitida_en=NOW(),
+                          cliente_nombre=COALESCE(?, cliente_nombre),
+                          cliente_nif=COALESCE(?, cliente_nif),
+                          cliente_direccion=COALESCE(?, cliente_direccion),
+                          cliente_cp=COALESCE(?, cliente_cp),
+                          cliente_ciudad=COALESCE(?, cliente_ciudad),
+                          cliente_provincia=COALESCE(?, cliente_provincia),
+                          huella=?, registro_alta_id=?
+                      WHERE id=? AND estado='borrador'");
+        $stSellar->execute([
+               $numero,
+               ($cli['nombre'] ?? '') ?: null,
+               ($cli['nif'] ?? '') ?: null,
+               ($cli['direccion'] ?? '') ?: null,
+               ($cli['cp'] ?? '') ?: null,
+               ($cli['ciudad'] ?? '') ?: null,
+               ($cli['provincia'] ?? '') ?: null,
+               $registro['huella'],
+               $registro['registro_id'],
+               $id,
+           ]);
+        if ($stSellar->rowCount() !== 1) {
+            throw new RuntimeException('La factura cambió de estado antes de sellar el registro Veri*Factu.');
+        }
         $db->commit();
 
         auditLog('facturas_emitidas', $id, 'emitir',
@@ -318,7 +382,10 @@ function emitirFactura(int $id): array {
     } catch (Throwable $e) {
         if ($db->inTransaction()) $db->rollBack();
         error_log('Error al emitir factura ' . $id . ': ' . $e->getMessage());
-        return ['ok' => false, 'error' => 'No se pudo emitir la factura. Inténtalo de nuevo.'];
+        $error = $e instanceof InvalidArgumentException
+            ? $e->getMessage()
+            : 'No se pudo emitir la factura ni su registro Veri*Factu. Inténtalo de nuevo.';
+        return ['ok' => false, 'error' => $error];
     }
 }
 
@@ -438,13 +505,16 @@ function convertirProformaEnBorrador(int $proformaId): array {
         $db->prepare(
             "INSERT INTO facturas_emitidas
              (numero,fecha,fecha_vencimiento,cliente_id,cliente_nombre,cliente_nif,
+              cliente_direccion,cliente_cp,cliente_ciudad,cliente_provincia,
               base_imponible,porcentaje_iva,cuota_iva,porcentaje_irpf,cuota_irpf,
               total,liquido,notas,estado,emitida_en,tipo_factura,proforma_origen_id,
               trimestre,trimestre_manual)
-             VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,'borrador',NULL,'normal',?,?,NULL)"
+             VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'borrador',NULL,'normal',?,?,NULL)"
         )->execute([
             $hoy, $p['fecha_vencimiento'] ?: null, $p['cliente_id'],
             $p['cliente_nombre'], $p['cliente_nif'],
+            $p['cliente_direccion'] ?? null, $p['cliente_cp'] ?? null,
+            $p['cliente_ciudad'] ?? null, $p['cliente_provincia'] ?? null,
             $p['base_imponible'], $p['porcentaje_iva'], $p['cuota_iva'],
             $p['porcentaje_irpf'], $p['cuota_irpf'], $p['total'], $p['liquido'],
             $notas, $proformaId, trimestre($hoy),

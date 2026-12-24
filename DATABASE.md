@@ -30,6 +30,7 @@ Cabecera de las facturas enviadas a clientes.
 - `numero`: Código de factura (Unique, ej: F20260001). **NULL mientras es borrador**; se asigna al emitir.
 - `cliente_id`: Relación con la tabla clientes.
 - `cliente_nombre`, `cliente_nif`: Copia de datos en el momento de emisión (histórico).
+- `cliente_direccion`, `cliente_cp`, `cliente_ciudad`, `cliente_provincia`: Copia de la dirección fiscal en el momento de emisión. El PDF usa esta copia, no la dirección actual del cliente.
 - `base_imponible`, `cuota_iva`, `cuota_irpf`, `total`, `liquido`: Importes calculados.
 - `estado`: `borrador` (por defecto), `emitida`, `pagada`, `cancelada`. Solo los borradores y las proformas no convertidas son editables o eliminables.
 - `emitida_en`: Fecha y hora exactas de la emisión (NULL mientras es borrador).
@@ -39,6 +40,8 @@ Cabecera de las facturas enviadas a clientes.
 - `proforma_origen_id`: `id` de la proforma desde la que se creó esta factura (NULL si no procede).
 - `trimestre`: 1, 2, 3 o 4 (calculado según fecha).
 - `trimestre_manual`: Trimestre asignado manualmente (NULL = natural).
+- `huella`: Huella SHA-256 del registro de alta Veri*Factu (NULL hasta emitir).
+- `registro_alta_id`: `id` del registro de alta en `verifactu_registros`.
 
 > **Borradores, proformas y rectificativas.** Un borrador no consume número ni computa en libros, dashboards, exportaciones ni modelos fiscales. Una proforma es un documento no fiscal con serie propia (`P202600001`) que se puede convertir en un borrador de factura y se conserva como histórico. Una rectificativa se emite con su propio número por la **diferencia** respecto a la original (puede ser negativa); la original conserva su número y su periodo. Todas las consultas agregadas de ventas deben excluir `estado = 'borrador'` y `tipo_factura = 'proforma'`.
 
@@ -108,6 +111,32 @@ Registro técnico de cada análisis de factura. No guarda imágenes ni datos del
 - `estado`: `ok`, `error`, `duplicado`, etc.
 - `creado_en`: Fecha del análisis. Se usa para el límite de 30 análisis/hora.
 
+### `verifactu_registros` (Veri*Factu)
+Libro append-only de registros de facturación. Sin UPDATE ni DELETE.
+- `factura_id`: Factura emitida a la que pertenece el registro (FK con `ON DELETE RESTRICT`).
+- `tipo`: `alta`, `anulacion` o `rectificacion` (la rectificativa es un alta con `TipoFactura` R1).
+- `serie`, `numero`, `fecha`: Identificación de la factura registrada.
+- `huella`, `huella_anterior`: Huella SHA-256 y huella del registro anterior de la cadena global.
+- `xml`: XML oficial `RegistroAlta`/`RegistroAnulacion` validado contra el XSD.
+- `estado_envio`: `no_aplica` en modalidad no verificable (reservado para envío futuro).
+- `enviado_en`, `error`: Reservados para la modalidad verificable.
+
+### `verifactu_eventos` (Veri*Factu)
+Registro append-only de eventos del sistema. Misma protección que los registros.
+- `tipo`: código del evento (08 = exportación de registros de un periodo).
+- `fecha_hora_huso`: `FechaHoraHusoGenEvento` del XML, en ISO 8601.
+- `huella`, `huella_anterior`: huella del evento y de la cadena de eventos.
+- `datos`: resumen JSON del evento.
+- `xml`: `RegistroEvento` firmado con XAdES.
+
+### `verifactu_secuencia` (Veri*Factu)
+Fila única que encadena las huellas de facturas y eventos (cadenas independientes).
+- `ultima_huella`: Última huella de factura (NULL antes del primer registro).
+- `ultimo_registro_id`: Último registro de `verifactu_registros`, usado para `<RegistroAnterior>`.
+- `ultima_huella_evento`: Última huella de evento.
+- `ultimo_evento_id`: Último registro de `verifactu_eventos`, usado para `<EventoAnterior>`.
+- `actualizado_en`: Última actualización de la secuencia.
+
 ## Relaciones
 
 ```mermaid
@@ -115,6 +144,7 @@ erDiagram
     usuarios ||--o| facturas_emitidas : "puede gestionar"
     clientes ||--o{ facturas_emitidas : "recibe"
     facturas_emitidas ||--o{ facturas_emitidas_lineas : "contiene"
+    facturas_emitidas ||--o{ verifactu_registros : "registra"
     proveedores ||--o{ facturas_recibidas : "emite"
     facturas_recibidas ||--o{ facturas_recibidas_lineas : "contiene"
     empleados ||--o{ retenciones_empleados : "tiene"
@@ -137,6 +167,7 @@ Historial de migraciones aplicadas:
 - `2026-12-18_facturas_borrador.sql` — `numero` nullable, `emitida_en`, estado por defecto `borrador`
 - `2026-12-18_facturas_rectificativas.sql` — `tipo_factura`, `rectifica_a`, `motivo_rectificacion`
 - `2026-12-18_facturas_proforma.sql` — tipo `proforma`, `proforma_origen_id` y tabla `numeracion_proforma`
+- `2027-01-15_verifactu.sql` — registro append-only, secuencia de huellas, snapshot del cliente e inmutabilidad fiscal
 
 Formato recomendado para nuevas migraciones:
 ```sql

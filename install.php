@@ -179,6 +179,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 try { $pdo->exec($stmt); } catch (PDOException $e) { /* Ignorar si ya existe */ }
             }
 
+            // 2b. Migración Veri*Factu: contiene triggers y debe ejecutarse
+            // completa (el splitter de install.sql no entiende BEGIN...END).
+            $verifactuMigration = __DIR__ . '/config/migrations/2027-01-15_verifactu.sql';
+            if (is_file($verifactuMigration)) {
+                try {
+                    $pdo->exec(file_get_contents($verifactuMigration));
+                } catch (PDOException $e) {
+                    error_log('Instalación: no se pudo aplicar ' . basename($verifactuMigration) . ': ' . $e->getMessage());
+                }
+            }
+
             // 3. Crear tabla de usuarios (nuevo schema con roles)
             $pdo->exec("CREATE TABLE IF NOT EXISTS usuarios (
                 id                INT AUTO_INCREMENT PRIMARY KEY,

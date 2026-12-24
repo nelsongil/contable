@@ -2,6 +2,7 @@
 if (session_status() === PHP_SESSION_NONE) session_start();
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/auth.php';   // también protege el modo PDF (?pdf=1)
+require_once __DIR__ . '/../includes/verifactu_qr.php';
 
 $id      = (int)get('id');
 $factura = $id ? getFacturaEmitida($id) : null;
@@ -61,17 +62,70 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if (!$esProforma && $accion === 'anular' && $factura['estado'] === 'emitida' && !$rectificativas) {
-        getDB()->prepare("UPDATE facturas_emitidas SET estado='cancelada' WHERE id=? AND estado='emitida'")
+        $db = getDB();
+        try {
+            $db->beginTransaction();
+
+            $st = $db->prepare("SELECT id, numero, fecha, tipo_factura, estado
+                                FROM facturas_emitidas WHERE id=? FOR UPDATE");
+            $st->execute([$id]);
+            $fAnular = $st->fetch();
+            if (!$fAnular || $fAnular['estado'] !== 'emitida') {
+                $db->rollBack();
+                flash('La factura ya no se puede anular.', 'error');
+                redirect('/facturas/ver.php?id=' . $id);
+            }
+
+            // Una factura con rectificativa viva no se puede anular: dejaría
+            // la corrección apuntando a una factura anulada.
+            $st = $db->prepare("SELECT id FROM facturas_emitidas
+                                WHERE rectifica_a=? AND estado <> 'cancelada' LIMIT 1");
+            $st->execute([$id]);
+            if ($st->fetch()) {
+                throw new InvalidArgumentException('La factura tiene una rectificativa; no se puede anular.');
+            }
+
+            // Registro de anulación en la misma transacción que el cambio
+            // de estado: si falla la huella, la factura no se anula.
+            verifactuRegistrarAnulacion($db, $fAnular);
+            $db->prepare("UPDATE facturas_emitidas SET estado='cancelada' WHERE id=? AND estado='emitida'")
                ->execute([$id]);
-        auditLog('facturas_emitidas', $id, 'anular',
-                 ['estado' => 'emitida'], ['estado' => 'cancelada']);
-        flash('Factura anulada. El número se conserva; para corregir datos o importes usa una rectificativa.');
+            $db->commit();
+
+            auditLog('facturas_emitidas', $id, 'anular',
+                     ['estado' => 'emitida'], ['estado' => 'cancelada']);
+            flash('Factura anulada. El número se conserva; para corregir datos o importes usa una rectificativa.');
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            error_log('Error al anular factura ' . $id . ': ' . $e->getMessage());
+            flash($e instanceof InvalidArgumentException
+                ? $e->getMessage()
+                : 'No se pudo anular la factura ni su registro Veri*Factu. Inténtalo de nuevo.', 'error');
+        }
         redirect('/facturas/ver.php?id=' . $id);
     }
 }
 
 $lineas  = getLineasFactura($id);
 $pdf     = get('pdf') === '1';
+
+// QR Veri*Factu: solo en documentos fiscales (no en borradores ni proformas).
+// El entorno se controla desde %LOCALAPPDATA%\Contable\.env. Por defecto se
+// usa producción: si el .env falta, una factura real nunca lleva un QR de pruebas.
+$verifactuQr      = '';
+$verifactuQrError = '';
+if (!$esBorrador && !$esProforma && !empty($factura['numero'])) {
+    try {
+        $entornoQr   = getenv('VERIFACTU_ENTORNO') ?: 'produccion';
+        $verifactuQr = verifactuQrSvg(verifactuQrPayload($factura, $entornoQr));
+        if ($verifactuQr === '') {
+            throw new RuntimeException('El generador de QR devolvió un SVG vacío.');
+        }
+    } catch (Throwable $e) {
+        error_log('Error al generar el QR Veri*Factu de la factura ' . $id . ': ' . $e->getMessage());
+        $verifactuQrError = 'No se pudo generar el QR de verificación. Revisa el registro de errores antes de imprimir.';
+    }
+}
 
 if ($pdf) {
     // Modo impresión / PDF → sin sidebar
@@ -118,6 +172,12 @@ body {
 .inv-title-area .factura-label { font-size: 28pt; font-weight: 700; color: <?= getConfig('invoice_color_primary', '#1A2E2A') ?>; line-height: 1; margin-bottom: 5px; }
 .inv-title-area .numero { font-size: 14pt; font-weight: 600; color: #444; }
 .inv-title-area .fecha  { font-size: 9.5pt; color: #666; margin-top: 4px; }
+.inv-title-flex { display: flex; align-items: center; justify-content: flex-end; gap: 14px; }
+.inv-title-text { text-align: right; }
+.qr-verifactu { flex: 0 0 auto; text-align: center; }
+.qr-verifactu svg { width: 110px; height: 110px; display: block; }
+.qr-verifactu span { display: block; margin-top: 3px; font-size: 6.5pt; color: #777; letter-spacing: .3px; }
+.qr-error { max-width: 130px; font-size: 7pt; line-height: 1.3; color: #b91c1c; text-align: center; }
 
 /* Section 2: Client */
 .client-block { margin-bottom: 40px; padding: 10px 0; }
@@ -170,6 +230,7 @@ body {
   .invoice { margin: 10px; padding: 10px; }
   .inv-header { flex-direction: column; align-items: flex-start; gap: 1rem; }
   .inv-title-area { text-align: left; }
+  .inv-title-flex { justify-content: flex-start; }
   .footer-table td { display: block; width: 100%; text-align: left !important; }
   .totals-wrap { justify-content: stretch; }
   .totals { width: 100%; }
@@ -202,12 +263,24 @@ body {
       </div>
     </div>
     <div class="inv-title-area">
-      <div class="factura-label"<?= ($esRectificativa || $esProforma) ? ' style="font-size:19pt"' : '' ?>><?= $esBorrador ? 'BORRADOR' : ($esProforma ? 'PROFORMA' : ($esRectificativa ? 'FACTURA RECTIFICATIVA' : 'FACTURA')) ?></div>
-      <div class="numero"><?= $esBorrador ? 'Sin numerar' : 'Nº ' . e($factura['numero']) ?></div>
-      <div class="fecha">Fecha: <?= date('d/m/Y', strtotime($factura['fecha'])) ?></div>
-      <?php if ($factura['fecha_vencimiento']): ?>
-      <div class="fecha">Vencimiento: <?= date('d/m/Y', strtotime($factura['fecha_vencimiento'])) ?></div>
-      <?php endif; ?>
+      <div class="inv-title-flex">
+        <div class="inv-title-text">
+          <div class="factura-label"<?= ($esRectificativa || $esProforma) ? ' style="font-size:19pt"' : '' ?>><?= $esBorrador ? 'BORRADOR' : ($esProforma ? 'PROFORMA' : ($esRectificativa ? 'FACTURA RECTIFICATIVA' : 'FACTURA')) ?></div>
+          <div class="numero"><?= $esBorrador ? 'Sin numerar' : 'Nº ' . e($factura['numero']) ?></div>
+          <div class="fecha">Fecha: <?= date('d/m/Y', strtotime($factura['fecha'])) ?></div>
+          <?php if ($factura['fecha_vencimiento']): ?>
+          <div class="fecha">Vencimiento: <?= date('d/m/Y', strtotime($factura['fecha_vencimiento'])) ?></div>
+          <?php endif; ?>
+        </div>
+        <?php if ($verifactuQr): ?>
+        <div class="qr-verifactu">
+          <?= $verifactuQr ?>
+          <span>Veri*Factu</span>
+        </div>
+        <?php elseif ($verifactuQrError): ?>
+        <div class="qr-verifactu qr-error"><?= e($verifactuQrError) ?></div>
+        <?php endif; ?>
+      </div>
     </div>
   </div>
 
@@ -221,18 +294,25 @@ body {
 
   <!-- SECCIÓN 2: DATOS CLIENTE -->
   <?php
+    // El nombre, NIF y dirección se congelan con la factura. El cliente
+    // actual solo se usa como respaldo para facturas antiguas sin snapshot.
     $cli = $factura['cliente_id'] ? getCliente($factura['cliente_id']) : null;
     $clienteNombre = $factura['cliente_nombre'] ?: ($cli ? $cli['nombre'] : '');
     $clienteNif    = $factura['cliente_nif']    ?: ($cli ? $cli['nif']    : '');
+    $clienteDireccion = $factura['cliente_direccion'] ?: ($cli['direccion'] ?? '');
+    $clienteCp        = $factura['cliente_cp']        ?: ($cli['cp'] ?? '');
+    $clienteCiudad    = $factura['cliente_ciudad']    ?: ($cli['ciudad'] ?? '');
+    $clienteProvincia = $factura['cliente_provincia'] ?: ($cli['provincia'] ?? '');
   ?>
   <div class="client-block">
     <div class="client-label">Facturado a:</div>
     <div class="client-name"><?= e($clienteNombre) ?></div>
     <div class="client-details">
       <?php if ($clienteNif): ?>NIF/CIF: <?= e($clienteNif) ?><br><?php endif; ?>
-      <?php if ($cli && $cli['direccion']): ?>
-        <?= e($cli['direccion']) ?><br>
-        <?= e(trim($cli['cp'] . ' ' . $cli['ciudad'])) ?>
+      <?php if ($clienteDireccion): ?>
+        <?= e($clienteDireccion) ?><br>
+        <?= e(trim($clienteCp . ' ' . $clienteCiudad)) ?>
+        <?php if ($clienteProvincia): ?><br><?= e($clienteProvincia) ?><?php endif; ?>
       <?php endif; ?>
     </div>
   </div>

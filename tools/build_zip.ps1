@@ -5,7 +5,7 @@ $out = "$src\contable_v$version.zip"
 
 if (Test-Path $out) { Remove-Item $out }
 
-$excludeDirs = @('.git', '.claude', 'tools', 'backups', '.well-known', 'memory')
+$excludeDirs = @('.git', '.claude', 'tools', 'backups', '.well-known', 'memory', 'docs', 'tests', 'config\certs')
 $excludeRootMd = @('CLAUDE.md','CLAUDE.local.md','AGENTS.md','CONVENTIONS.md','DATABASE.md','SECURITY.md','CHANGELOG.md','README.md')
 
 $files = Get-ChildItem -Path $src -Recurse -File | Where-Object {
@@ -20,6 +20,9 @@ $files = Get-ChildItem -Path $src -Recurse -File | Where-Object {
     # Excluir archivos específicos
     if ($rel -eq 'config\database.php' -or $rel -eq 'config/database.php') { $skip = $true }
     if ($rel -eq 'config\.installed' -or $rel -eq 'config/.installed') { $skip = $true }
+    if ($rel -eq 'phpunit.xml' -or $rel -eq 'phpunit.xml.dist') { $skip = $true }
+    if ($_.Name -like '.env*' -and $_.Name -ne '.env.example') { $skip = $true }
+    if ($_.Extension -in @('.p12', '.pfx', '.pem', '.key')) { $skip = $true }
     if ($rel -match '\.(zip|gitignore|htaccess)$') { $skip = $true }
     if ($rel -match '(^|\\|/)error_log$') { $skip = $true }
     if ($rel -match '\.(DS_Store|db)$' -and $_.Name -in @('.DS_Store','Thumbs.db')) { $skip = $true }

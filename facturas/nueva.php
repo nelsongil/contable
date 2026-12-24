@@ -45,6 +45,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $trimManual  = post('trimestre_manual') === '' ? null : (int)post('trimestre_manual');
     $clienteNombre = (string)($cliente['nombre'] ?? '');
     if ($clienteNombre === '') $clienteNombre = trim((string)post('cliente_nombre'));
+    // Snapshot fiscal del cliente: la dirección no se lee en vivo al generar el PDF.
+    $clienteDireccion = (string)($cliente['direccion'] ?? '');
+    $clienteCp        = (string)($cliente['cp'] ?? '');
+    $clienteCiudad    = (string)($cliente['ciudad'] ?? '');
+    $clienteProvincia = (string)($cliente['provincia'] ?? '');
 
     // Líneas
     $cantidades   = $_POST['cantidad']    ?? [];
@@ -96,6 +101,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $valTrimestre = validarTrimestreEditable($anioFiscal, $trim);
         if (!$valTrimestre['ok']) {
             $error = $valTrimestre['error'];
+        } else {
+            $errorDestinatario = verifactuValidarDestinatario(
+                $cliente['nif'] ?? '',
+                $clienteNombre,
+                $clienteDireccion,
+                $clienteCp,
+                $clienteCiudad,
+                $clienteProvincia
+            );
+            if ($errorDestinatario !== null) {
+                $error = $errorDestinatario;
+            }
         }
     }
 
@@ -137,32 +154,75 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'trimestre_manual' => $factura['trimestre_manual'] ?? null,
                 ];
                 if ($emitir) $numero = siguienteNumeroFactura();
+
+                // Registro Veri*Factu antes del UPDATE: la factura sigue siendo
+                // borrador, así que el trigger permite sellar número y huella
+                // en el mismo statement que cambia el estado.
+                $registroVerifactu = null;
+                if ($emitir) {
+                    $registroVerifactu = verifactuRegistrarAlta(
+                        $db,
+                        [
+                            'id'                   => $id,
+                            'numero'               => $numero,
+                            'fecha'                => $fecha,
+                            'tipo_factura'         => 'normal',
+                            'base_imponible'       => $base,
+                            'porcentaje_iva'       => $pct_iva,
+                            'cuota_iva'            => $cuota_iva,
+                            'porcentaje_irpf'      => $pct_irpf,
+                            'cuota_irpf'           => $cuota_irpf,
+                            'total'                => $total,
+                            'liquido'              => $liquido,
+                            'cliente_nombre'       => $clienteNombre,
+                            'cliente_nif'          => $cliente['nif'] ?? '',
+                        ],
+                        array_map(fn(array $l) => ['descripcion' => $l[2]], $lineasValidas),
+                        'alta'
+                    );
+                }
+
                 $db->prepare("UPDATE facturas_emitidas SET fecha=?,fecha_vencimiento=?,cliente_id=?,
-                              cliente_nombre=?,cliente_nif=?,base_imponible=?,porcentaje_iva=?,cuota_iva=?,
+                              cliente_nombre=?,cliente_nif=?,cliente_direccion=?,cliente_cp=?,
+                              cliente_ciudad=?,cliente_provincia=?,base_imponible=?,porcentaje_iva=?,cuota_iva=?,
                               porcentaje_irpf=?,cuota_irpf=?,total=?,liquido=?,notas=?,estado=?,numero=?,
-                              emitida_en=?,tipo_factura=?,trimestre=?,trimestre_manual=?
+                              emitida_en=?,tipo_factura=?,trimestre=?,trimestre_manual=?,huella=?,registro_alta_id=?
                               WHERE id=?")
                    ->execute([$fecha, $vencimiento ?: null, $clienteId ?: null,
                               $clienteNombre,
                               $cliente['nif'] ?? '',
+                              $clienteDireccion, $clienteCp, $clienteCiudad, $clienteProvincia,
                               $base, $pct_iva, $cuota_iva, $pct_irpf, $cuota_irpf,
                               $total, $liquido, $notas, $estadoFinal, $numero, $emitidaEn,
-                              $tipoFactura, $trimNatural, $trimManual, $id]);
+                              $tipoFactura, $trimNatural, $trimManual,
+                              $registroVerifactu['huella'] ?? null,
+                              $registroVerifactu['registro_id'] ?? null,
+                              $id]);
                 $db->prepare("DELETE FROM facturas_emitidas_lineas WHERE factura_id=?")->execute([$id]);
                 $fid = $id;
             } else {
                 if ($emitir)      $numero = siguienteNumeroFactura();
                 elseif ($esProforma) $numero = siguienteNumeroProforma();
+
+                // Al emitir se inserta como borrador para sellar número,
+                // estado y huella en un único UPDATE (el trigger bloquea
+                // modificar una factura ya emitida).
+                $estadoInsert   = $esProforma ? 'emitida' : 'borrador';
+                $numeroInsert   = $esProforma ? $numero : null;
+                $emitidaInsert  = $esProforma ? $emitidaEn : null;
+
                 $db->prepare("INSERT INTO facturas_emitidas
                               (numero,fecha,fecha_vencimiento,cliente_id,cliente_nombre,cliente_nif,
+                               cliente_direccion,cliente_cp,cliente_ciudad,cliente_provincia,
                                base_imponible,porcentaje_iva,cuota_iva,porcentaje_irpf,cuota_irpf,
                                total,liquido,notas,estado,emitida_en,tipo_factura,trimestre,trimestre_manual)
-                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-                   ->execute([$numero, $fecha, $vencimiento ?: null, $clienteId ?: null,
+                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+                   ->execute([$numeroInsert, $fecha, $vencimiento ?: null, $clienteId ?: null,
                               $clienteNombre,
                               $cliente['nif'] ?? '',
+                              $clienteDireccion, $clienteCp, $clienteCiudad, $clienteProvincia,
                               $base, $pct_iva, $cuota_iva, $pct_irpf, $cuota_irpf,
-                              $total, $liquido, $notas, $estadoFinal, $emitidaEn,
+                              $total, $liquido, $notas, $estadoInsert, $emitidaInsert,
                               $tipoFactura, $trimNatural, $trimManual]);
                 $fid = (int)$db->lastInsertId();
             }
@@ -170,6 +230,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $db->prepare("INSERT INTO facturas_emitidas_lineas (factura_id,orden,cantidad,descripcion,precio,total)
                               VALUES (?,?,?,?,?,?)")
                    ->execute([$fid, $ord, $cant, $desc, $precio, $ltotal]);
+            }
+
+            // Alta nueva: el registro se genera cuando la factura ya existe y
+            // tiene sus líneas; el UPDATE sella número, estado y huella juntos.
+            if ($emitir && !$isEdit) {
+                $registroVerifactu = verifactuRegistrarAlta(
+                    $db,
+                    [
+                        'id'                   => $fid,
+                        'numero'               => $numero,
+                        'fecha'                => $fecha,
+                        'tipo_factura'         => 'normal',
+                        'base_imponible'       => $base,
+                        'porcentaje_iva'       => $pct_iva,
+                        'cuota_iva'            => $cuota_iva,
+                        'porcentaje_irpf'      => $pct_irpf,
+                        'cuota_irpf'           => $cuota_irpf,
+                        'total'                => $total,
+                        'liquido'              => $liquido,
+                        'cliente_nombre'       => $clienteNombre,
+                        'cliente_nif'          => $cliente['nif'] ?? '',
+                    ],
+                    array_map(fn(array $l) => ['descripcion' => $l[2]], $lineasValidas),
+                    'alta'
+                );
+                $db->prepare("UPDATE facturas_emitidas
+                              SET numero=?, estado='emitida', emitida_en=?, huella=?, registro_alta_id=?
+                              WHERE id=?")
+                   ->execute([$numero, $emitidaEn, $registroVerifactu['huella'],
+                              $registroVerifactu['registro_id'], $fid]);
             }
 
             $db->commit();
@@ -202,6 +292,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash('Borrador guardado.');
             }
             redirect('/facturas/ver.php?id=' . $fid);
+        } catch (InvalidArgumentException $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            $error = $e->getMessage();
         } catch (RuntimeException $e) {
             if ($db->inTransaction()) $db->rollBack();
             $error = $e->getMessage();

@@ -560,6 +560,11 @@ if ($update && $update['version'] !== $dismissed):
   <a href="/libros/exportacion_aeat.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/libros/exportacion_aeat') ? 'active' : '' ?>">
     <i class="bi bi-download"></i> Exportación AEAT
   </a>
+  <?php if (esAdmin()): ?>
+  <a href="/libros/verifactu_export.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/libros/verifactu_export') ? 'active' : '' ?>">
+    <i class="bi bi-shield-check"></i> Registros Veri*Factu
+  </a>
+  <?php endif; ?>
 
   <div class="nav-section">Fiscal</div>
   <a href="/libros/resumen.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/libros/resumen') ? 'active' : '' ?>">
