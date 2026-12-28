@@ -27,6 +27,9 @@ Todos los cambios notables en este proyecto serán documentados en este archivo 
 - Los borradores y las proformas se excluyen de los totales del listado de facturas, del dashboard, del libro de ventas, de los resúmenes trimestrales (303/130), del modelo 347, de la exportación AEAT y de la exportación CSV.
 - La vista previa/PDF de un borrador lleva la marca de agua «BORRADOR» y aparece como «Sin numerar».
 
+### Fixed
+- **Aplicación en blanco tras actualizar a 2.1.38**: la cabecera llamaba a `esAdmin()`, una función que no existe (`isAdmin()` es la correcta), y provocaba un error fatal en todas las páginas: se veía parte del menú lateral pero no cargaba el dashboard ni ninguna sección, y los enlaces parecían no hacer nada porque cada página moría en el mismo punto.
+
 ---
 
 ## [2.1.36] - 2026-12-09
