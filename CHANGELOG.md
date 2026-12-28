@@ -29,6 +29,10 @@ Todos los cambios notables en este proyecto serán documentados en este archivo 
 
 ### Fixed
 - **Aplicación en blanco tras actualizar a 2.1.38**: la cabecera llamaba a `esAdmin()`, una función que no existe (`isAdmin()` es la correcta), y provocaba un error fatal en todas las páginas: se veía parte del menú lateral pero no cargaba el dashboard ni ninguna sección, y los enlaces parecían no hacer nada porque cada página moría en el mismo punto.
+- **Los errores fatales ya no dejan la página en blanco**: un fallo de PHP muestra una tarjeta con la causa, el archivo y la línea, la registra en el log y ofrece un enlace al actualizador. En peticiones AJAX devuelve JSON con el mensaje.
+
+### Changed
+- **Actualizaciones a prueba de roturas**: la pantalla de actualización pasa a `actualizar.php`, autónoma y sin la cabecera de la app, para que se pueda abrir aunque una actualización deje el menú roto (`/ajustes/updater.php` redirige allí). El proceso ahora comprueba la sintaxis de todos los PHP del paquete antes de copiar nada, guarda copia de los archivos que va a sustituir y, después de instalar, pide la portada con la sesión actual: si la versión nueva falla (error fatal, respuesta truncada o HTTP 5xx) restaura automáticamente los archivos anteriores y explica la causa, sin dejar la aplicación a medias. Si el servidor no puede alcanzarse por su propio dominio, la comprobación se puede fijar con `CONTABLE_SMOKE_BASE_URL` en el `.env`.
 
 ---
 

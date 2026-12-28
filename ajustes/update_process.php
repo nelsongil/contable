@@ -156,6 +156,23 @@ switch ($step) {
                 'CONVENTIONS.md'
             ];
 
+            // ── Verificación previa: sintaxis de todos los PHP del paquete ──
+            // Evita instalar una versión que ni siquiera se puede parsear.
+            $parseErrors = updateParseCheck($source, $exclude, $parseChecked);
+            if ($parseErrors) {
+                throw new Exception(
+                    'El paquete trae ' . count($parseErrors) . ' archivo(s) PHP con errores de sintaxis y no se ha instalado nada: '
+                    . implode(' | ', array_slice($parseErrors, 0, 3))
+                );
+            }
+
+            // ── Copia de los archivos que se van a sustituir ────────────────
+            // Si la nueva versión no supera la comprobación posterior, se
+            // restauran estos archivos y la app vuelve a funcionar.
+            $prevDir = $tmpDir . '/prev';
+            $backedUp = 0;
+            updateBackupFiles($source, $target, $exclude, $prevDir, $backedUp);
+
             $filesCopied = 0;
             $filesFailed = [];
             rcopy_recursive($source, $target, $exclude, '', $filesCopied, $filesFailed);
@@ -270,6 +287,24 @@ switch ($step) {
                 error_log('[update] Post-migración usuarios: ' . $pe->getMessage());
             }
 
+            // ── Comprobación real de la nueva versión ───────────────────────
+            // Se pide la portada con la sesión actual. Si la versión nueva
+            // rompe algo común (cabecera, funciones, esquema), la respuesta
+            // trae la tarjeta del manejador global y se restaura lo anterior.
+            $smoke = updateSmokeTest();
+            if (!$smoke['ok'] && !empty($smoke['conclusive'])) {
+                $restored = 0;
+                updateRestoreFiles($prevDir, $target, $restored);
+                throw new Exception(
+                    'La nueva versión no supera la comprobación de funcionamiento'
+                    . ($smoke['http'] ? ' (HTTP ' . $smoke['http'] . ')' : '')
+                    . ': ' . ($smoke['error'] ?: 'sin detalle')
+                    . '. Se han restaurado ' . $restored . ' archivos de la versión anterior y la aplicación sigue operativa. '
+                    . 'Las migraciones ya aplicadas se conservan porque son idempotentes; '
+                    . 'vuelve a intentar la actualización cuando la versión esté corregida.'
+                );
+            }
+
             echo json_encode([
                 'ok'         => true,
                 'files'      => [
@@ -277,14 +312,17 @@ switch ($step) {
                     'failed'     => count($filesFailed),
                     'failed_list'=> array_slice($filesFailed, 0, 10), // primeros 10 para diagnóstico
                     'subfolder'  => $subFolder ?: '(raíz)',
+                    'backed_up'  => $backedUp,
+                    'parse_checked' => $parseChecked,
                 ],
                 'migrations' => [
                     'applied' => $migrationsApplied,
                     'skipped' => $migrationsSkipped,
                     'errors'  => $migrationErrors,
                 ],
+                'smoke'      => $smoke,
             ]);
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             echo json_encode(['ok' => false, 'error' => 'Fallo en instalación: ' . $e->getMessage()]);
         }
         break;
@@ -329,7 +367,7 @@ switch ($step) {
 
             unset($_SESSION['update_available']);
             echo json_encode(['ok' => true, 'version' => $newVerTag, 'opcache_reset' => $opcacheReset]);
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             echo json_encode(['ok' => false, 'error' => 'Error finalizando: ' . $e->getMessage()]);
         }
         break;
@@ -380,4 +418,238 @@ function rrmdir_recursive($dir) {
         }
         rmdir($dir);
     }
+}
+
+/**
+ * ¿La ruta relativa está excluida de la actualización?
+ * Cubre tanto el propio elemento como todo su contenido.
+ */
+function updateExcluido(string $rel, array $exclude): bool
+{
+    foreach ($exclude as $p) {
+        if ($rel === $p || strpos($rel, $p . '/') === 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Comprueba la sintaxis de todos los .php del paquete antes de copiar nada.
+ * Devuelve la lista de errores encontrados (vacía si todo está bien).
+ */
+function updateParseCheck(string $source, array $exclude, ?int &$checked = 0): array
+{
+    $errors  = [];
+    $checked = 0;
+
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($source, FilesystemIterator::SKIP_DOTS)
+    );
+
+    foreach ($it as $file) {
+        if (!$file->isFile() || strtolower($file->getExtension()) !== 'php') {
+            continue;
+        }
+        $rel = str_replace('\\', '/', substr($file->getPathname(), strlen($source) + 1));
+        if (updateExcluido($rel, $exclude)) {
+            continue;
+        }
+        $checked++;
+        try {
+            token_get_all((string)file_get_contents($file->getPathname()), TOKEN_PARSE);
+        } catch (Throwable $e) {
+            $errors[] = $rel . ': ' . $e->getMessage() . ' (línea ' . $e->getLine() . ')';
+        }
+    }
+
+    return $errors;
+}
+
+/**
+ * Copia a $prevDir los archivos de la instalación actual que la nueva
+ * versión va a sustituir, para poder restaurarlos si algo falla.
+ */
+function updateBackupFiles(string $source, string $target, array $exclude, string $prevDir, ?int &$count = 0): void
+{
+    $count = 0;
+    if (is_dir($prevDir)) {
+        rrmdir_recursive($prevDir);
+    }
+    @mkdir($prevDir, 0755, true);
+
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($source, FilesystemIterator::SKIP_DOTS)
+    );
+
+    foreach ($it as $file) {
+        if (!$file->isFile()) {
+            continue;
+        }
+        $rel = str_replace('\\', '/', substr($file->getPathname(), strlen($source) + 1));
+        if (updateExcluido($rel, $exclude)) {
+            continue;
+        }
+        $current = rtrim($target, '/\\') . '/' . $rel;
+        if (!is_file($current)) {
+            continue;
+        }
+        $dest = $prevDir . '/' . $rel;
+        if (!is_dir(dirname($dest))) {
+            @mkdir(dirname($dest), 0755, true);
+        }
+        if (@copy($current, $dest)) {
+            $count++;
+        }
+    }
+}
+
+/**
+ * Restaura los archivos guardados por updateBackupFiles().
+ */
+function updateRestoreFiles(string $prevDir, string $target, ?int &$count = 0): void
+{
+    $count = 0;
+    if (!is_dir($prevDir)) {
+        return;
+    }
+
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($prevDir, FilesystemIterator::SKIP_DOTS)
+    );
+
+    foreach ($it as $file) {
+        if (!$file->isFile()) {
+            continue;
+        }
+        $rel = str_replace('\\', '/', substr($file->getPathname(), strlen($prevDir) + 1));
+        $dest = rtrim($target, '/\\') . '/' . $rel;
+        if (!is_dir(dirname($dest))) {
+            @mkdir(dirname($dest), 0755, true);
+        }
+        if (@copy($file->getPathname(), $dest)) {
+            $count++;
+        }
+    }
+
+    if (function_exists('opcache_reset')) {
+        @opcache_reset();
+    }
+}
+
+/**
+ * Pide la portada con la sesión actual y comprueba que la nueva versión
+ * responde sin errores. Inconcluso (sin conexión, 302) no bloquea la
+ * actualización; solo se restaura si el fallo es concluyente.
+ */
+function updateSmokeTest(): array
+{
+    if (!function_exists('curl_init')) {
+        return ['ok' => true, 'skipped' => 'curl no disponible'];
+    }
+
+    $host = $_SERVER['HTTP_HOST'] ?? '';
+    if ($host === '') {
+        return ['ok' => true, 'skipped' => 'sin host'];
+    }
+
+    $https = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
+        || (int)($_SERVER['SERVER_PORT'] ?? 0) === 443;
+
+    // Algunos hostings no pueden alcanzarse a sí mismos por su hostname
+    // público: permite fijar la base de la comprobación en el .env.
+    $base = trim((string)getenv('CONTABLE_SMOKE_BASE_URL'));
+    $url  = $base !== ''
+        ? rtrim($base, '/') . '/index.php'
+        : ($https ? 'https' : 'http') . '://' . $host . '/index.php';
+
+    // Liberar el bloqueo de sesión: la petición interna usa la misma sesión.
+    $cookie   = '';
+    $reabrir  = false;
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        $cookie  = session_name() . '=' . session_id();
+        session_write_close();
+        $reabrir = true;
+    }
+
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_CONNECTTIMEOUT => 8,
+        CURLOPT_TIMEOUT        => 25,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_USERAGENT      => 'Libro-Contable-Updater-Smoke/' . (defined('APP_VERSION') ? APP_VERSION : '1.0'),
+    ]);
+    if ($cookie !== '') {
+        curl_setopt($ch, CURLOPT_COOKIE, $cookie);
+    }
+
+    $body   = curl_exec($ch);
+    $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlErr = curl_error($ch);
+    curl_close($ch);
+
+    if ($reabrir) {
+        @session_start();
+    }
+
+    if ($body === false) {
+        return [
+            'ok'      => true,
+            'skipped' => 'sin conexión interna',
+            'error'   => 'No se pudo comprobar por HTTP: ' . $curlErr,
+        ];
+    }
+
+    if (stripos((string)$body, 'data-contable-error="1"') !== false) {
+        $msg = '';
+        if (preg_match('/<strong>Causa:<\/strong>\s*(.*?)<\/p>/s', (string)$body, $m)) {
+            $msg = trim(strip_tags(html_entity_decode($m[1], ENT_QUOTES, 'UTF-8')));
+        }
+        return [
+            'ok'         => false,
+            'conclusive' => true,
+            'http'       => $status,
+            'error'      => $msg !== '' ? $msg : 'La portada devolvió la tarjeta de error.',
+        ];
+    }
+
+    if (preg_match('/\b(Fatal error|Parse error|Uncaught (?:Error|Throwable|Exception))\b/i', (string)$body)) {
+        return [
+            'ok'         => false,
+            'conclusive' => true,
+            'http'       => $status,
+            'error'      => 'La respuesta de la portada contiene un error de PHP.',
+        ];
+    }
+
+    if ($status >= 500) {
+        return [
+            'ok'         => false,
+            'conclusive' => true,
+            'http'       => $status,
+            'error'      => 'El servidor respondió con HTTP ' . $status . '.',
+        ];
+    }
+
+    if ($status === 302 || $status === 301) {
+        return ['ok' => true, 'skipped' => 'redirección (sesión no reconocida)', 'http' => $status];
+    }
+
+    // Con display_errors desactivado un fatal no deja rastro en el cuerpo:
+    // la página simplemente se corta. La portada completa siempre cierra </html>.
+    $trim = trim((string)$body);
+    if ($trim === '' || stripos($trim, '</html>') === false) {
+        return [
+            'ok'         => false,
+            'conclusive' => true,
+            'http'       => $status,
+            'error'      => $trim === ''
+                ? 'La portada devolvió una respuesta vacía.'
+                : 'La portada se cortó a mitad (respuesta sin cierre de HTML), señal de un error fatal.',
+        ];
+    }
+
+    return ['ok' => true, 'http' => $status];
 }

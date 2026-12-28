@@ -2,7 +2,9 @@
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/env.php';
 require_once __DIR__ . '/verifactu_xml.php';
+require_once __DIR__ . '/error_handler.php';
 loadEnv();
+contableInstalarManejadorErrores();
 
 // ─── Configuración ──────────────────────────────────────────
 function getConfig(string $key, $default = null) {

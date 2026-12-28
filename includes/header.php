@@ -462,7 +462,7 @@ if ($update && $update['version'] !== $dismissed):
     </div>
     <div class="d-flex align-items-center gap-3">
         <a href="#" class="text-white text-decoration-underline" data-bs-toggle="modal" data-bs-target="#modalChangelog" style="font-weight: 500;">Ver novedades</a>
-        <a href="/ajustes/updater.php" class="btn btn-sm btn-gold py-0 px-3" style="font-size: .75rem;">Actualizar ahora</a>
+        <a href="/actualizar.php" class="btn btn-sm btn-gold py-0 px-3" style="font-size: .75rem;">Actualizar ahora</a>
         <a href="?dismiss_update=1" class="text-white opacity-50 hover-opacity-100"><i class="bi bi-x-lg"></i></a>
     </div>
 </div>
@@ -480,7 +480,7 @@ if ($update && $update['version'] !== $dismissed):
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
-        <a href="/ajustes/updater.php" class="btn btn-primary">Ir a actualizar</a>
+        <a href="/actualizar.php" class="btn btn-primary">Ir a actualizar</a>
       </div>
     </div>
   </div>
@@ -628,7 +628,7 @@ if ($update && $update['version'] !== $dismissed):
   <a href="/ajustes/ayuda.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/ajustes/ayuda') ? 'active' : '' ?>">
     <i class="bi bi-question-circle"></i> Ayuda
   </a>
-  <a href="/ajustes/updater.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/ajustes/updater') ? 'active' : '' ?>">
+  <a href="/actualizar.php" class="nav-link <?= str_contains($_SERVER['REQUEST_URI'],'/actualizar') ? 'active' : '' ?>">
     <i class="bi bi-arrow-repeat"></i> Actualizaciones
     <?php if ($update && $update['version'] !== $dismissed): ?>
     <span class="badge rounded-pill bg-gold text-dark ms-auto" style="font-size: .65rem;">1</span>
