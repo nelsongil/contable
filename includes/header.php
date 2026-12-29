@@ -435,6 +435,33 @@ html[data-bs-theme="dark"] .btn-primary,
 html[data-bs-theme="dark"] .btn-primary:hover { background: var(--verde-a) !important; border-color: var(--verde-a) !important; color: #fff !important; }
 html[data-bs-theme="dark"] .btn-outline-secondary { color: var(--text-2) !important; border-color: var(--border) !important; }
 html[data-bs-theme="dark"] .btn-outline-secondary:hover { background: var(--surface-2) !important; color: var(--text) !important; }
+/* Tom Select (cliente/proveedor) — su tema Bootstrap 5 fija color:#343a40
+   y no se adapta al modo oscuro: el texto quedaría casi invisible. */
+html[data-bs-theme="dark"] .ts-wrapper,
+html[data-bs-theme="dark"] .ts-wrapper.form-select,
+html[data-bs-theme="dark"] .ts-wrapper .ts-control {
+  background-color: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+html[data-bs-theme="dark"] .ts-control,
+html[data-bs-theme="dark"] .ts-control > input,
+html[data-bs-theme="dark"] .ts-control .item,
+html[data-bs-theme="dark"] .ts-dropdown,
+html[data-bs-theme="dark"] .ts-dropdown .option,
+html[data-bs-theme="dark"] .ts-dropdown .optgroup-header {
+  color: var(--text) !important;
+}
+html[data-bs-theme="dark"] .ts-control > input::placeholder { color: var(--text-3) !important; }
+html[data-bs-theme="dark"] .ts-dropdown {
+  background-color: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+html[data-bs-theme="dark"] .ts-dropdown .active {
+  background-color: var(--surface-2) !important;
+  color: var(--text) !important;
+}
+html[data-bs-theme="dark"] .ts-dropdown .create,
+html[data-bs-theme="dark"] .ts-dropdown .no-results { color: var(--text-2) !important; }
 </style>
 </head>
 <body>

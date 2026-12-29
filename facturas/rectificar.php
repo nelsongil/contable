@@ -367,7 +367,8 @@ require_once __DIR__ . '/../includes/header.php';
           <tbody id="lineasBody">
             <?php foreach ($lineasInit as $l): ?>
             <tr class="linea-row">
-              <td><input type="number" name="cantidad[]" class="linea-cant" value="<?= e($l['cantidad']) ?>" step="0.001"></td>
+              <?php $cantEntera = (float)$l['cantidad'] == floor((float)$l['cantidad']); ?>
+              <td><input type="number" name="cantidad[]" class="linea-cant" value="<?= e($l['cantidad']) ?>" step="<?= $cantEntera ? '1' : '0.001' ?>"></td>
               <td><input type="text" name="descripcion[]" class="linea-desc" value="<?= e($l['descripcion']) ?>" placeholder="Descripción"></td>
               <td><input type="number" name="precio[]" class="linea-precio text-end" value="<?= e($l['precio']) ?>" step="0.0001"></td>
               <td class="text-end fw-semibold linea-total"><?= money($l['total']) ?></td>
@@ -493,7 +494,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const tr = document.createElement('tr');
         tr.className = 'linea-row';
         tr.innerHTML = `
-            <td><input type="number" name="cantidad[]" class="linea-cant" value="1" step="0.001"></td>
+            <td><input type="number" name="cantidad[]" class="linea-cant" value="1" step="1"></td>
             <td><input type="text" name="descripcion[]" class="linea-desc" placeholder="Descripción"></td>
             <td><input type="number" name="precio[]" class="linea-precio text-end" step="0.0001" placeholder="0.00"></td>
             <td class="text-end fw-semibold linea-total">—</td>

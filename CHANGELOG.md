@@ -26,8 +26,12 @@ Todos los cambios notables en este proyecto serán documentados en este archivo 
 - **Las facturas emitidas ya no son editables**: el formulario solo permite editar borradores. Para corregir una factura emitida se emite una rectificativa; la opción «Anular» conserva el número y deja de computarla en libros y modelos.
 - Los borradores y las proformas se excluyen de los totales del listado de facturas, del dashboard, del libro de ventas, de los resúmenes trimestrales (303/130), del modelo 347, de la exportación AEAT y de la exportación CSV.
 - La vista previa/PDF de un borrador lleva la marca de agua «BORRADOR» y aparece como «Sin numerar».
+- **Cantidades enteras en las líneas**: los campos de cantidad de facturas, rectificativas y compras avanzan de uno en uno (antes 0,001). Las líneas antiguas con decimales conservan su precisión.
+- **Resultado del escaneo IA**: el aviso genérico pasa a un bloque de resultado con título, nivel de confianza, tiempo, modelo y lista de avisos, adaptado al tema claro y oscuro.
+- **Selector de cliente y proveedor en modo oscuro**: el texto de Tom Select era casi invisible sobre el fondo oscuro; ahora usa los colores del tema.
 
 ### Fixed
+- **Error «El NIF del emisor debe tener 9 caracteres» al emitir**: el CIF de la empresa podía estar guardado como `ES04310609H`. Veri*Factu exige 9 caracteres sin prefijo de país, la transacción se revertía y la factura parecía perdida. Ahora el CIF se normaliza al leerlo y al guardarlo en Ajustes → Empresa.
 - **Aplicación en blanco tras actualizar a 2.1.38**: la cabecera llamaba a `esAdmin()`, una función que no existe (`isAdmin()` es la correcta), y provocaba un error fatal en todas las páginas: se veía parte del menú lateral pero no cargaba el dashboard ni ninguna sección, y los enlaces parecían no hacer nada porque cada página moría en el mismo punto.
 - **Los errores fatales ya no dejan la página en blanco**: un fallo de PHP muestra una tarjeta con la causa, el archivo y la línea, la registra en el log y ofrece un enlace al actualizador. En peticiones AJAX devuelve JSON con el mensaje.
 

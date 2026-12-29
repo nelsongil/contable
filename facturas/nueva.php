@@ -600,7 +600,8 @@ $defaultVenc  = $isEdit ? ($factura['fecha_vencimiento'] ?? '') : date('Y-m-d', 
             ];
             foreach ($lineasInit as $i => $l): ?>
             <tr class="linea-row">
-              <td><input type="number" name="cantidad[]" class="linea-cant" value="<?= e(rtrim(rtrim(number_format((float)$l['cantidad'], 3, '.', ''), '0'), '.')) ?>" step="0.001" placeholder="1"></td>
+              <?php $cantEntera = (float)$l['cantidad'] == floor((float)$l['cantidad']); ?>
+              <td><input type="number" name="cantidad[]" class="linea-cant" value="<?= e(rtrim(rtrim(number_format((float)$l['cantidad'], 3, '.', ''), '0'), '.')) ?>" step="<?= $cantEntera ? '1' : '0.001' ?>" placeholder="1"></td>
               <td><input type="text"   name="descripcion[]" class="linea-desc" value="<?= e($l['descripcion']) ?>" placeholder="Descripción del servicio o producto"></td>
               <td><input type="number" name="precio[]" class="linea-precio text-end" value="<?= $l['precio'] ? moneyInput($l['precio']) : '' ?>" step="0.0001" placeholder="0.00"></td>
               <td class="text-end fw-semibold linea-total"><?= $l['total'] ? money($l['total']) : '—' ?></td>
@@ -975,7 +976,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const tr    = document.createElement('tr');
         tr.className = 'linea-row';
         tr.innerHTML = `
-            <td><input type="number" name="cantidad[]"    class="linea-cant"              value="1" step="0.001"></td>
+            <td><input type="number" name="cantidad[]"    class="linea-cant"              value="1" step="1"></td>
             <td><input type="text"   name="descripcion[]" class="linea-desc"              placeholder="Descripción"></td>
             <td><input type="number" name="precio[]"      class="linea-precio text-end"   step="0.0001" placeholder="0.00"></td>
             <td class="text-end fw-semibold linea-total">—</td>

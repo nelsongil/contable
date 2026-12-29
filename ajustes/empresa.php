@@ -6,10 +6,21 @@ requireAdmin();
 
 // ── Procesar formulario ───────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // El CIF/NIF se guarda sin prefijo de país, espacios ni guiones:
+    // exactamente los 9 caracteres que exige el registro Veri*Factu.
+    $empresaCif = strtoupper((string)preg_replace('/[\s.\-]/', '', post('empresa_cif')));
+    if (strlen($empresaCif) === 11 && str_starts_with($empresaCif, 'ES')) {
+        $empresaCif = substr($empresaCif, 2);
+    }
+    if ($empresaCif !== '' && !preg_match('/^[A-Z0-9][0-9]{7}[A-Z0-9]$/', $empresaCif)) {
+        flash('El CIF/NIF de la empresa no es válido. Debe tener 9 caracteres y no incluye el prefijo ES (ej: 04310609H o B29245438).', 'error');
+        redirect('/ajustes/empresa.php');
+    }
+
     // Datos de empresa
     setConfig('empresa_nombre',   post('empresa_nombre'));
     setConfig('empresa_sociedad', post('empresa_sociedad'));
-    setConfig('empresa_cif',      post('empresa_cif'));
+    setConfig('empresa_cif',      $empresaCif);
     setConfig('empresa_dir1',     post('empresa_dir1'));
     setConfig('empresa_dir2',     post('empresa_dir2'));
     setConfig('empresa_tel',      post('empresa_tel'));

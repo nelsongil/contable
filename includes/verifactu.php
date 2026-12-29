@@ -214,10 +214,11 @@ function verifactuTipoFactura(string $tipo): string {
 }
 
 function verifactuNifEmisor(): string {
-    if (function_exists('getConfig')) {
-        return (string)getConfig('empresa_cif', defined('EMPRESA_CIF') ? EMPRESA_CIF : '');
-    }
-    return defined('EMPRESA_CIF') ? (string)EMPRESA_CIF : '';
+    $nif = function_exists('getConfig')
+        ? (string)getConfig('empresa_cif', defined('EMPRESA_CIF') ? EMPRESA_CIF : '')
+        : (defined('EMPRESA_CIF') ? (string)EMPRESA_CIF : '');
+    // El registro Veri*Factu exige el NIF español sin prefijo de país.
+    return verifactuNormalizarNif($nif);
 }
 
 function verifactuNombreEmisor(): string {
@@ -229,7 +230,13 @@ function verifactuNombreEmisor(): string {
 
 /** Quita espacios, guiones y puntos del NIF para compararlo con el patrón oficial. */
 function verifactuNormalizarNif(string $nif): string {
-    return strtoupper((string)preg_replace('/[^A-Za-z0-9]/', '', $nif));
+    $nif = strtoupper((string)preg_replace('/[^A-Za-z0-9]/', '', $nif));
+    // Algunas instalaciones guardan el CIF con el prefijo de país de la UE
+    // ("ES04310609H"). El NIF español se registra sin prefijo: 9 caracteres.
+    if (strlen($nif) === 11 && str_starts_with($nif, 'ES')) {
+        $nif = substr($nif, 2);
+    }
+    return $nif;
 }
 
 /**

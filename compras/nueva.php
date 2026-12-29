@@ -555,7 +555,8 @@ require_once __DIR__ . '/../includes/header.php';
                 <tbody id="lineasCompraBody">
                   <?php foreach ($lineas as $l): ?>
                   <tr class="linea-compra-row">
-                    <td><input type="number" name="linea_cantidad[]" class="form-control form-control-sm linea-cant" step="0.001" value="<?= e($l['cantidad']) ?>"></td>
+                    <?php $cantEntera = (float)$l['cantidad'] == floor((float)$l['cantidad']); ?>
+                    <td><input type="number" name="linea_cantidad[]" class="form-control form-control-sm linea-cant" step="<?= $cantEntera ? '1' : '0.001' ?>" value="<?= e($l['cantidad']) ?>"></td>
                     <td><input type="text" name="linea_descripcion[]" class="form-control form-control-sm linea-desc" value="<?= e($l['descripcion']) ?>" placeholder="Concepto"></td>
                     <td><input type="number" name="linea_precio[]" class="form-control form-control-sm linea-precio text-end" step="0.0001" value="<?= number_format((float)$l['precio'], 4, '.', '') ?>" placeholder="0.00"></td>
                     <td class="text-end fw-semibold linea-total"><?= money((float)$l['total']) ?></td>
@@ -592,6 +593,66 @@ require_once __DIR__ . '/../includes/header.php';
 #scanDropzone.drag-over { background: #e8f4f0 !important; border-color: var(--verde) !important; }
 #scanCard .card-header { background: var(--verde-m); }
 #formCompra.form-ia-highlight { box-shadow: 0 0 0 3px rgba(201,168,76,.35); border-radius: 12px; transition: box-shadow .3s; }
+
+/* ── Resultado del escaneo IA ───────────────────────────── */
+#scanResult .ia-result {
+  display: flex; align-items: flex-start; gap: .85rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--ia-color);
+  border-radius: 12px;
+  padding: .9rem 1rem;
+  animation: iaResultIn .28s ease-out;
+}
+#scanResult .ia-result--high { --ia-color: var(--clr-success); --ia-tint: rgba(5,150,105,.12); }
+#scanResult .ia-result--mid  { --ia-color: var(--clr-warning); --ia-tint: rgba(217,119,6,.14); }
+#scanResult .ia-result--low  { --ia-color: var(--clr-danger);  --ia-tint: rgba(220,38,38,.12); }
+#scanResult .ia-result--neutral { --ia-color: var(--verde-a);  --ia-tint: rgba(99,102,241,.12); }
+#scanResult .ia-result-icon {
+  flex: 0 0 auto; width: 38px; height: 38px;
+  display: grid; place-items: center;
+  border-radius: 10px;
+  background: var(--ia-tint); color: var(--ia-color);
+  font-size: 1.15rem;
+}
+#scanResult .ia-result-body { flex: 1 1 auto; min-width: 0; }
+#scanResult .ia-result-title {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .45rem;
+  font-size: .92rem; font-weight: 600; line-height: 1.35; color: var(--text);
+}
+#scanResult .ia-conf {
+  display: inline-flex; align-items: center; gap: .38rem;
+  padding: .12rem .55rem; border-radius: 999px;
+  background: var(--ia-tint); color: var(--ia-color);
+  font-size: .75rem; font-weight: 600; white-space: nowrap;
+}
+#scanResult .ia-result-meta {
+  display: flex; flex-wrap: wrap; gap: .2rem .9rem;
+  margin-top: .2rem; font-size: .82rem; color: var(--text-2);
+}
+#scanResult .ia-result-meta span { overflow-wrap: anywhere; }
+#scanResult .ia-result-notes {
+  list-style: none; margin: .55rem 0 0; padding: 0;
+  font-size: .85rem; color: var(--text-2);
+}
+#scanResult .ia-result-notes li {
+  display: flex; align-items: flex-start; gap: .45rem;
+  margin-top: .25rem;
+}
+#scanResult .ia-result-notes li > i { color: var(--ia-color); margin-top: .12rem; }
+#scanResult .ia-result-notes strong { color: var(--text); font-weight: 600; }
+#scanResult .ia-result-notes a { font-weight: 600; }
+#scanResult .ia-result-cta {
+  display: flex; align-items: flex-start; gap: .45rem;
+  margin-top: .65rem; padding-top: .6rem;
+  border-top: 1px dashed var(--border);
+  font-size: .82rem; color: var(--text-2);
+}
+#scanResult .ia-result-cta i { color: var(--verde-a); margin-top: .1rem; }
+@keyframes iaResultIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: none; }
+}
 </style>
 
 <script>
@@ -911,8 +972,9 @@ const ANIO_ACTIVO = <?= (int)date('Y') ?>;
         inpCant.type = 'number';
         inpCant.name = 'linea_cantidad[]';
         inpCant.className = 'form-control form-control-sm linea-cant';
-        inpCant.step = '0.001';
         inpCant.value = linea && linea.cantidad != null ? linea.cantidad : 1;
+        // Las cantidades son enteras salvo datos antiguos/importados con decimales.
+        inpCant.step = Number(inpCant.value) === Math.floor(Number(inpCant.value)) ? '1' : '0.001';
         tdCant.appendChild(inpCant);
 
         const tdDesc = document.createElement('td');
@@ -1075,44 +1137,67 @@ const ANIO_ACTIVO = <?= (int)date('Y') ?>;
         }
 
         const conf = Math.round((Number(data.confianza_global) || 0) * 100);
-        const color = conf >= 80 ? 'success' : (conf >= 55 ? 'warning' : 'danger');
+        const tieneConf = data.confianza_global != null && data.confianza_global !== '';
+        const nivel = !tieneConf ? 'neutral' : (conf >= 80 ? 'high' : (conf >= 55 ? 'mid' : 'low'));
+        const nivelTexto = nivel === 'high' ? 'Confianza alta'
+            : nivel === 'mid'  ? 'Confianza media'
+            : nivel === 'low'  ? 'Confianza baja'
+            : 'Confianza no estimada';
+        const faltan = Array.isArray(data.faltan) ? data.faltan : [];
+        const titulo = faltan.length
+            ? 'Factura leída — faltan datos'
+            : 'Factura leída y volcada al formulario';
 
-        let html = '<div class="alert alert-' + color + ' py-2 mb-0" style="font-size:.85rem">';
-        html += '<div><i class="bi bi-stars me-1"></i><strong>Datos extraídos por IA</strong> · confianza ' + conf + '%';
-        if (data.latencia_ms) html += ' · ' + Math.round(data.latencia_ms / 1000) + ' s';
-        html += '</div>';
+        let html = '<div class="ia-result ia-result--' + nivel + '">';
+        html += '<div class="ia-result-icon"><i class="bi bi-stars"></i></div>';
+        html += '<div class="ia-result-body">';
+        html += '<div class="ia-result-title">' + escHtml(titulo);
+        html += '<span class="ia-conf"><i class="bi bi-circle-fill" style="font-size:.5rem"></i>';
+        html += nivelTexto + (tieneConf ? ' · ' + conf + '%' : '') + '</span></div>';
 
+        const meta = [];
+        if (data.latencia_ms) {
+            const seg = (Math.round(Number(data.latencia_ms) / 100) / 10).toFixed(1).replace('.', ',');
+            meta.push('<span><i class="bi bi-stopwatch me-1"></i>' + seg + ' s</span>');
+        }
+        if (data.modelo) {
+            meta.push('<span><i class="bi bi-cpu me-1"></i>' + escHtml(data.modelo) + '</span>');
+        }
+        if (meta.length) html += '<div class="ia-result-meta">' + meta.join('') + '</div>';
+
+        const notas = [];
         if (avisoPdfPaginas) {
-            html += '<div class="mt-1"><i class="bi bi-exclamation-circle me-1"></i>' + escHtml(avisoPdfPaginas) + '</div>';
+            notas.push('<li><i class="bi bi-files"></i><span>' + escHtml(avisoPdfPaginas) + '</span></li>');
         }
-
-        if (Array.isArray(data.faltan) && data.faltan.length) {
+        if (faltan.length) {
             const etiquetas = { proveedor: 'proveedor', numero: 'número', fecha: 'fecha', importe: 'importe' };
-            html += '<div class="mt-1"><i class="bi bi-exclamation-circle me-1"></i>Faltan: <strong>' +
-                data.faltan.map(function (f) { return etiquetas[f] || f; }).join(', ') +
-                '</strong>. Complétalos en el formulario.</div>';
+            notas.push('<li><i class="bi bi-exclamation-circle"></i><span>Faltan: <strong>' +
+                faltan.map(function (f) { return etiquetas[f] || escHtml(f); }).join(', ') +
+                '</strong>. Complétalos en el formulario.</span></li>');
         }
-
         if (!data.proveedor_id && (data.proveedor_nombre || data.proveedor_nif)) {
-            html += '<div class="mt-1"><i class="bi bi-truck me-1"></i>Proveedor no encontrado: se ha abierto la ventana para crearlo con los datos detectados.</div>';
+            notas.push('<li><i class="bi bi-truck"></i><span>Proveedor no encontrado: se ha abierto la ventana para crearlo con los datos detectados.</span></li>');
         }
-
-        if (Array.isArray(data.avisos) && data.avisos.length) {
-            html += '<ul class="mb-0 mt-1 ps-4">' + data.avisos.map(function (a) {
-                return '<li>' + escHtml(a) + '</li>';
-            }).join('') + '</ul>';
-        }
-
         if (data.duplicado) {
-            html += '<div class="mt-2"><i class="bi bi-exclamation-triangle-fill me-1"></i>' +
-                '<strong>Posible duplicado:</strong> ya existe la factura ' +
+            notas.push('<li><i class="bi bi-exclamation-triangle-fill"></i><span><strong>Posible duplicado:</strong> ya existe la factura ' +
                 '<a href="/compras/nueva.php?id=' + encodeURIComponent(data.duplicado.id) + '" target="_blank" rel="noopener">' +
                 escHtml(data.duplicado.numero) + '</a> (' +
                 escHtml(data.duplicado.proveedor_nombre || '') + ', ' +
-                escHtml(data.duplicado.fecha || '') + ').</div>';
+                escHtml(data.duplicado.fecha || '') + ').</span></li>');
         }
+        if (Array.isArray(data.avisos) && data.avisos.length) {
+            data.avisos.forEach(function (a) {
+                notas.push('<li><i class="bi bi-info-circle"></i><span>' + escHtml(a) + '</span></li>');
+            });
+        }
+        if (notas.length) html += '<ul class="ia-result-notes">' + notas.join('') + '</ul>';
 
-        html += '</div>';
+        const cta = faltan.length
+            ? 'Completa los datos que faltan en el formulario antes de guardar.'
+            : 'Revisa el proveedor y los importes en el formulario; después pulsa «Registrar factura».';
+        html += '<div class="ia-result-cta"><i class="bi bi-check2-square"></i><span>' + cta + '</span></div>';
+
+        html += '</div></div>';
         resultBox.style.display = '';
         resultBox.innerHTML = html;
 
